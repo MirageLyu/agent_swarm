@@ -8,6 +8,7 @@ pkg/
 
 # IDE
 .vscode/
+.qoder/
 *.swp
 *.swo
 .DS_Store
