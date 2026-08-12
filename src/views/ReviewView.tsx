@@ -244,7 +244,9 @@ export function ReviewView() {
             action: "approved",
           });
           setReviewStatuses((prev) => ({ ...prev, [agent.id]: "approved" }));
-        } catch {}
+        } catch (e) {
+          console.warn("[review] approve failed for agent", agent.id, e);
+        }
       }
     }
   }, [selectedMissionId, agents, reviewStatuses]);

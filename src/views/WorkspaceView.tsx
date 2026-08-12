@@ -128,7 +128,9 @@ export function WorkspaceView() {
           todos: [],
         }));
         hydrateAgents(hydrated);
-      } catch {}
+      } catch (e) {
+        console.warn("[workspace] agent hydration failed", e);
+      }
     };
     load();
   }, [filterMissionId, hydrateAgents]);
@@ -493,7 +495,9 @@ export function WorkspaceView() {
       for (const [agentId, evts] of byAgent) {
         hydrateEvents(agentId, evts);
       }
-    } catch {}
+    } catch (e) {
+      console.warn("[workspace] event hydration failed", e);
+    }
   }, [filterMissionId, hydrateEvents]);
 
   const viewModes: { mode: ViewMode; label: string }[] = useMemo(

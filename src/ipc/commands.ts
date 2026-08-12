@@ -15,7 +15,7 @@ function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
     return tauriInvoke<T>(cmd, args);
   } catch (err) {
-    // eslint-disable-next-line no-console
+     
     console.warn(`[ipc] invoke("${cmd}") threw synchronously, IPC bridge unavailable`, err);
     return Promise.reject(err instanceof Error ? err : new Error(String(err)));
   }

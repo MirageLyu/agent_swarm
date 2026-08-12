@@ -160,7 +160,7 @@ export function MissionsView() {
 
   const toggleStreamCollapse = useCallback(() => {
     setStream((s) => ({ ...s, collapsed: !s.collapsed }));
-  }, []);
+  }, [setStream]);
 
   const planCancelledRef = useRef(false);
   // Quick Plan 失败后用户点"重试"时复用第一次创建出来的 mission（draft 状态依然在 DB 里）。

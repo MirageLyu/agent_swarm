@@ -43,7 +43,9 @@ export function EvaluatorAnnotation({ annotation, onStatusChange }: EvaluatorAnn
       });
       setStatus("revision_requested");
       onStatusChange?.(annotation.id, "revision_requested");
-    } catch {}
+    } catch (e) {
+      console.warn("[review] request revision failed", e);
+    }
   }, [annotation.id, onStatusChange]);
 
   if (status === "dismissed" && dismissing) {

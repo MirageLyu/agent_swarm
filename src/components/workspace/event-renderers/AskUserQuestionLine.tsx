@@ -63,6 +63,9 @@ export const AskUserQuestionLine = memo(function AskUserQuestionLine({
       for (const q of meta.questions) init[q.id] = new Set();
       setPicked(init);
     }
+    // 只在 session 切换时重置选择。`meta` 每次渲染都是新对象，若加进依赖会在
+    // 任意 re-render 时清空用户已勾选的选项。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [meta?.session_id]);
 
   const allAnswered = useMemo(() => {

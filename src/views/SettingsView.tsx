@@ -76,7 +76,7 @@ export function SettingsView() {
     commands
       .getConfig()
       .then(applyConfig)
-      // eslint-disable-next-line no-console
+       
       .catch(console.error);
   }, []);
 

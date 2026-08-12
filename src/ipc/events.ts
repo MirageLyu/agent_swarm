@@ -16,7 +16,7 @@ function listen<T>(
   try {
     return tauriListen<T>(event, handler);
   } catch (err) {
-    // eslint-disable-next-line no-console
+     
     console.warn(`[ipc] listen("${event}") failed synchronously, IPC bridge unavailable`, err);
     return Promise.resolve(() => {});
   }

@@ -24,11 +24,17 @@ export function AgentPaneMenu({ agent }: AgentPaneMenuProps) {
       await commands.injectAgentNote({ agent_id: agent.id, note: noteText.trim() });
       setNoteText("");
       setNoteOpen(false);
-    } catch {}
+    } catch (e) {
+      console.warn("[workspace] inject note failed", e);
+    }
   }, [agent.id, noteText]);
 
   const handlePause = useCallback(async () => {
-    try { await commands.stopAgent(agent.id); } catch {}
+    try {
+      await commands.stopAgent(agent.id);
+    } catch (e) {
+      console.warn("[workspace] pause agent failed", e);
+    }
   }, [agent.id]);
 
   const handleKill = useCallback(async () => {
@@ -36,7 +42,11 @@ export function AgentPaneMenu({ agent }: AgentPaneMenuProps) {
       setConfirmKill(true);
       return;
     }
-    try { await commands.stopAgent(agent.id); } catch {}
+    try {
+      await commands.stopAgent(agent.id);
+    } catch (e) {
+      console.warn("[workspace] kill agent failed", e);
+    }
     setConfirmKill(false);
   }, [agent.id, confirmKill]);
 

@@ -98,7 +98,7 @@ void i18n.use(initReactI18next).init({
     ? (langs, ns, key) => {
         // 仅一次性 warn，避免控制台爆炸
         const tag = `[i18n missing] ns=${ns} key=${key} langs=${langs.join(",")}`;
-        // eslint-disable-next-line no-console
+         
         console.warn(tag);
       }
     : undefined,
@@ -147,7 +147,7 @@ export async function changeLanguage(
       await persist(lng);
     } catch (e) {
       // 不重抛：UI 上语言已经切了；persist 失败的代价是下次启动还原成旧值
-      // eslint-disable-next-line no-console
+       
       console.warn("[i18n] persist failed:", e);
     }
   }

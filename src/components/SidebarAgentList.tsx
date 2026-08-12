@@ -29,7 +29,9 @@ export function SidebarAgentList() {
         taskTitle: a.task_id ? `Task: ${a.task_id.substring(0, 8)}` : "idle",
       }));
       setSidebarAgents(agents);
-    } catch {}
+    } catch {
+      /* sidebar is best-effort; event-driven reloads will retry */
+    }
   }, [activeMission, setSidebarAgents]);
 
   useEffect(() => {

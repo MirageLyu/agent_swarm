@@ -36,13 +36,17 @@ export function TopBarMetrics() {
     try {
       const s = await commands.getSchedulerStatus();
       setScheduler(s);
-    } catch {}
+    } catch {
+      /* polled every few seconds; a transient failure self-heals on the next tick */
+    }
 
     if (activeMission) {
       try {
         const c = await commands.getMissionCostSummary(activeMission.id);
         setCost(c);
-      } catch {}
+      } catch {
+        /* keep the last known cost rather than flashing zero */
+      }
     }
   }, [activeMission]);
 

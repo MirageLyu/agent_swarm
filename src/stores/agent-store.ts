@@ -170,7 +170,7 @@ export const useAgentStore = create<AgentState>((set) => ({
 
   removeAgent: (id) =>
     set((s) => {
-      const { [id]: _, ...rest } = s.agents;
+      const { [id]: _removed, ...rest } = s.agents;
       return { agents: rest };
     }),
 

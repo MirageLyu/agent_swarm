@@ -33,7 +33,7 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     this.setState({ info });
-    // eslint-disable-next-line no-console
+     
     console.error("[ErrorBoundary]", this.props.scope ?? "(unknown scope)", error, info);
   }
 

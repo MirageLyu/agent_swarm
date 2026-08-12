@@ -130,7 +130,7 @@ export function PreflightView() {
         } catch { /* ignore parse errors */ }
       } else if (kind === "suggest_sign") {
         // For P0: just log; the LLM's text already suggests signing
-        tracing: console.info("[preflight] suggest_sign received:", content);
+        console.info("[preflight] suggest_sign received:", content);
       } else if (kind === "mode_switched") {
         try {
           const { mode: newMode } = JSON.parse(content);
