@@ -1234,7 +1234,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "#,
     ),
     (
-        "042_harden_mission_delivery_plane",
+        "043_harden_mission_delivery_plane",
         r#"
         PRAGMA foreign_keys=OFF;
 
@@ -1333,6 +1333,8 @@ pub fn run(conn: &Connection) -> Result<()> {
         );",
     )?;
 
+    rename_legacy_migration_records(conn)?;
+
     for (name, sql) in MIGRATIONS {
         let applied: bool = conn.query_row(
             "SELECT COUNT(*) > 0 FROM schema_migrations WHERE name = ?",
@@ -1344,6 +1346,36 @@ pub fn run(conn: &Connection) -> Result<()> {
             conn.execute("INSERT INTO schema_migrations (name) VALUES (?)", [name])?;
             tracing::info!("Applied migration: {name}");
         }
+    }
+
+    Ok(())
+}
+
+/// 历史上有两个迁移共用了 `042_` 前缀（`042_mission_delivery_plane` 和
+/// `042_harden_mission_delivery_plane`）。迁移以全名为 key，所以功能上没出错，
+/// 但重复前缀会让后续加迁移时接错号，因此把后者重命名为 `043_`。
+///
+/// 迁移的判重依据是 `schema_migrations.name`，直接改名会让**已经**跑过该迁移的
+/// 老库认不出记录、把这个破坏性迁移（DROP + 重建两张表）重跑一遍。所以这里先把
+/// 旧记录改名成新名字：老库看到新名字已存在 → 跳过；新库没有旧记录 → 无操作。
+fn rename_legacy_migration_records(conn: &Connection) -> Result<()> {
+    const RENAMES: &[(&str, &str)] = &[(
+        "042_harden_mission_delivery_plane",
+        "043_harden_mission_delivery_plane",
+    )];
+
+    for (old_name, new_name) in RENAMES {
+        // 只在旧名存在、且新名尚未存在时改名，保证幂等。
+        conn.execute(
+            "UPDATE schema_migrations SET name = ?1 WHERE name = ?2 \
+             AND NOT EXISTS (SELECT 1 FROM schema_migrations WHERE name = ?1)",
+            [new_name, old_name],
+        )?;
+        // 若两个名字都在（例如手工修过库），删掉旧的那条，避免留下孤儿记录。
+        conn.execute(
+            "DELETE FROM schema_migrations WHERE name = ?1",
+            [old_name],
+        )?;
     }
 
     Ok(())
@@ -2001,7 +2033,7 @@ mod mission_delivery_plane_migration_tests {
             INSERT OR IGNORE INTO schema_migrations (name)
                 VALUES ('041_mission_delivery_plane');
             DELETE FROM schema_migrations
-                WHERE name = '042_harden_mission_delivery_plane';
+                WHERE name = '043_harden_mission_delivery_plane';
 
             PRAGMA foreign_keys=ON;
             "#,
@@ -2061,7 +2093,7 @@ mod mission_delivery_plane_migration_tests {
 
         let hardening_applied: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM schema_migrations WHERE name = '042_harden_mission_delivery_plane'",
+                "SELECT COUNT(*) FROM schema_migrations WHERE name = '043_harden_mission_delivery_plane'",
                 [],
                 |row| row.get(0),
             )
@@ -2103,6 +2135,97 @@ mod mission_delivery_plane_migration_tests {
             })
             .unwrap();
         assert_eq!(copied_handoffs, 1);
+    }
+
+    /// 老库里这个迁移是以 `042_harden_mission_delivery_plane` 记录的。改名成 `043_`
+    /// 后必须认出旧记录并跳过——它是破坏性迁移（DROP + 重建两张表），重跑会清空
+    /// 已有的 handoff / delivery 数据。
+    #[test]
+    fn legacy_042_hardening_record_is_renamed_not_rerun() {
+        let conn = Connection::open_in_memory().expect("open in-memory db");
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        run(&conn).expect("migrations run");
+
+        // 把库倒回“老库”形态：迁移记录用旧名字。
+        conn.execute(
+            "UPDATE schema_migrations SET name = '042_harden_mission_delivery_plane' \
+             WHERE name = '043_harden_mission_delivery_plane'",
+            [],
+        )
+        .unwrap();
+
+        // 塞一行数据；若迁移被重跑，这行会随 DROP TABLE 一起消失。
+        conn.execute(
+            "INSERT INTO missions (id, title, description, status) VALUES ('m1', 'Mission', 'Build', 'completed')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (id, mission_id, title, description, status) VALUES ('t1', 'm1', 'Task', 'Work', 'completed')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO task_handoff_packets (task_id, mission_id, packet_json, generation_status) \
+             VALUES ('t1', 'm1', '{\"summary\":\"survives\"}', 'generated')",
+            [],
+        )
+        .unwrap();
+
+        run(&conn).expect("second run must be a no-op for this migration");
+
+        let survived: String = conn
+            .query_row(
+                "SELECT packet_json FROM task_handoff_packets WHERE task_id = 't1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("handoff row must survive the rename");
+        assert!(
+            survived.contains("survives"),
+            "破坏性迁移被重跑了，已有 handoff 数据被清空"
+        );
+
+        // 旧记录改名到新名字，且不留孤儿。
+        let old_name: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE name = '042_harden_mission_delivery_plane'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(old_name, 0, "旧迁移名必须被清理");
+
+        let new_name: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE name = '043_harden_mission_delivery_plane'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(new_name, 1, "改名后必须恰好有一条记录");
+    }
+
+    /// 迁移前缀必须唯一，否则后续加迁移容易接错号。
+    #[test]
+    fn migration_prefixes_are_unique_and_ordered() {
+        let mut prefixes: Vec<&str> = super::MIGRATIONS
+            .iter()
+            .map(|(name, _)| name.split('_').next().expect("migration name has a prefix"))
+            .collect();
+        let total = prefixes.len();
+        prefixes.sort_unstable();
+        prefixes.dedup();
+        assert_eq!(
+            prefixes.len(),
+            total,
+            "存在重复的迁移编号前缀，请给新迁移用下一个未占用的编号"
+        );
+
+        let names: Vec<&str> = super::MIGRATIONS.iter().map(|(name, _)| *name).collect();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        assert_eq!(names, sorted, "MIGRATIONS 必须按编号升序排列");
     }
 
     #[test]
