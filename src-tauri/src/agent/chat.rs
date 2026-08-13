@@ -23,7 +23,7 @@ use uuid::Uuid;
 use crate::db::{queries, Database};
 use crate::git::WorktreeManager;
 use crate::llm::{
-    stream_chat_with_idle_guard, ContentBlock, LlmProvider, LlmRequest, Message, MessageRole,
+    stream_chat_with_idle_guard_full, ContentBlock, LlmProvider, LlmRequest, Message, MessageRole,
     StreamChunk, StreamChunkKind, DEFAULT_STREAM_IDLE_TIMEOUT,
 };
 use crate::tools::{chat_agent_tools, ToolExecutor, PROPOSE_FOLLOWUP_TOOL, TASK_COMPLETE_TOOL};
@@ -343,6 +343,15 @@ impl ChatAgent {
             .with_rg_resource_dir(self.app_handle.path().resource_dir().ok());
         let mut messages = prior;
         let mut consecutive_no_tool: u32 = 0;
+        // 单次请求 token 上限 + 撞顶升档 state（与 engine.rs 第一档恢复同构）。
+        // 曾写死 4096：推理模型把预算烧在 reasoning 上后，正文和 tool_call 全空，
+        // 聊天表现为"回了个空气"，连续两次就以 status=answered、内容为空收场。
+        let mut current_cap = self
+            .app_handle
+            .try_state::<crate::ConfigManager>()
+            .map(|c| c.get_config_snapshot().agent_max_output_tokens.max(1024))
+            .unwrap_or(crate::agent::engine::DEFAULT_AGENT_MAX_OUTPUT_TOKENS);
+        let mut cap_escalated = false;
         let db = self.app_handle.state::<Database>();
 
         for step in 0..CHAT_DEFAULT_MAX_STEPS {
@@ -351,7 +360,7 @@ impl ChatAgent {
                 system: Some(system_prompt.clone()),
                 messages: messages.clone(),
                 tools: tools.clone(),
-                max_tokens: 4096,
+                max_tokens: current_cap,
                 provider_extras: None,
             };
 
@@ -377,11 +386,13 @@ impl ChatAgent {
             });
 
             // Idle 看门狗复用 llm::stream_guard，避免聊天卡死无人察觉。
-            let response = stream_chat_with_idle_guard(
+            let response = stream_chat_with_idle_guard_full(
                 self.provider.clone(),
                 request,
                 tx,
                 DEFAULT_STREAM_IDLE_TIMEOUT,
+                tokio_util::sync::CancellationToken::new(),
+                crate::agent::stream_retry_policy_from_config(&self.app_handle),
             )
             .await
             .map_err(|e| anyhow::anyhow!(e.user_message_zh()))?;
@@ -712,6 +723,34 @@ impl ChatAgent {
                     });
                 }
                 continue;
+            }
+
+            // 撞顶且什么都没吐出来 → 升档重发本 step，而不是把它当成"模型不肯用工具"。
+            // 只在 payload 完全为空时重发：文本一旦流给前端，重发就会看到重复内容。
+            let truncated =
+                crate::agent::engine::stop_reason_is_truncation(&response.stop_reason);
+            if truncated
+                && !cap_escalated
+                && text_parts.iter().all(|t| t.trim().is_empty())
+                && tool_uses.is_empty()
+            {
+                let next_cap = crate::agent::engine::compute_escalated_cap(
+                    self.provider.name(),
+                    &self.model,
+                    current_cap,
+                );
+                if next_cap > current_cap {
+                    tracing::warn!(
+                        from_cap = current_cap,
+                        to_cap = next_cap,
+                        output_tokens = response.usage.output_tokens,
+                        "chat agent truncated with empty payload — escalating max_tokens"
+                    );
+                    current_cap = next_cap;
+                    cap_escalated = true;
+                    messages.pop(); // 丢掉这条空的 assistant 消息，避免污染上下文
+                    continue;
+                }
             }
 
             // 没有 tool_use 也没有 task_complete：注入提示，最多容忍 2 次

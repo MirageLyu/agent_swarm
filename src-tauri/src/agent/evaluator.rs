@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::db::{queries, Database};
 use crate::git::{DiffFile, WorktreeManager};
 use crate::llm::{
-    stream_chat_with_idle_guard, ContentBlock, LlmProvider, LlmRequest, Message, MessageRole,
+    stream_chat_with_idle_guard_full, ContentBlock, LlmProvider, LlmRequest, Message, MessageRole,
     StreamChunk, StreamGuardError,
 };
 
@@ -337,8 +337,27 @@ impl EvaluatorAgent {
             }
         }
 
-        // Retry once (BT-01)
-        self.try_parse_llm_response(&request)
+        // Retry once (BT-01)——但**换个 cap 再试**，而不是原样重放。
+        // 原样重放对"预算被 reasoning 吃光"这类失败是零收益的：同样的输入、同样的
+        // 8192、同样的截断，只是把用户多晾 60s。升档由 registry 的 context_window
+        // clamp，认不出的模型会返回原值，此时行为与从前一致。
+        let escalated = crate::agent::engine::compute_escalated_cap(
+            self.provider.name(),
+            &self.model,
+            request.max_tokens,
+        );
+        let retry_request = LlmRequest {
+            max_tokens: escalated,
+            ..request.clone()
+        };
+        if escalated > request.max_tokens {
+            tracing::info!(
+                from_cap = request.max_tokens,
+                to_cap = escalated,
+                "Evaluator: retrying with escalated max_tokens"
+            );
+        }
+        self.try_parse_llm_response(&retry_request)
             .await
             .context("Evaluator: LLM output parse failed after retry")
     }
@@ -370,11 +389,13 @@ impl EvaluatorAgent {
             }
         });
 
-        let response = match stream_chat_with_idle_guard(
+        let response = match stream_chat_with_idle_guard_full(
             self.provider.clone(),
             request.clone(),
             tx,
             Duration::from_secs(120),
+            tokio_util::sync::CancellationToken::new(),
+            crate::agent::stream_retry_policy_from_config(&self.app_handle),
         )
         .await
         {

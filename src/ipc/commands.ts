@@ -286,6 +286,13 @@ export interface ConfigResponse {
   agent_timeout_seconds: number;
   /** LLM 流式相邻 chunk 的静默上限（秒），0 表示关闭 idle 检测 */
   agent_step_idle_seconds: number;
+  /**
+   * Coding Agent / Chat 单次 LLM 请求的 max_tokens。
+   * 撞顶会自动升档重试一次；初值太低时推理模型会把整个预算烧在 thinking 上。
+   */
+  agent_max_output_tokens: number;
+  /** Pre-flight / Planner 单次 LLM 请求的 max_tokens。同上。 */
+  planner_max_output_tokens: number;
   /** i18n: BCP 47 tag, e.g. "en-US" / "zh-CN" */
   language: string;
   /**
@@ -357,6 +364,9 @@ export interface UpdateConfigRequest {
   max_agent_steps?: number;
   agent_timeout_seconds?: number;
   agent_step_idle_seconds?: number;
+  /** 单次输出上限，backend clamp 到 [1024, 524288] */
+  agent_max_output_tokens?: number;
+  planner_max_output_tokens?: number;
   /** i18n: BCP 47 tag, must be in backend SUPPORTED list */
   language?: string;
   /** P0-2: 0 = 关闭，否则上限会被 backend clamp 到 1,000,000 */

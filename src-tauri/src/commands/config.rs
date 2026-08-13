@@ -11,7 +11,16 @@ use crate::llm::{
     OpenAICompatProvider, TokenUsage,
 };
 
+/// 容器级 `#[serde(default)]`：任何缺失字段回退到 `AppConfig::default()` 的对应值。
+///
+/// 之前只有后加的字段挂了 `#[serde(default = "...")]`，最早那批（`api_keys` /
+/// `base_url` / `provider` / `max_concurrent_agents` / `default_model`）是必填的。
+/// 配上 `ConfigManager::load` 里的 `unwrap_or_default()`，后果是：config.json 里
+/// **少任何一个 key、或多一个类型写错的 key，整份配置静默重置**——API key 一起没了，
+/// 用户看到的是"未配置 API key"，而文件明明躺在磁盘上。手改过配置、跨版本降级、
+/// 写盘时断电都能触发。
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
     pub api_keys: HashMap<String, String>,
     pub default_model: String,
@@ -25,6 +34,19 @@ pub struct AppConfig {
     pub planner_max_steps: u32,
     #[serde(default = "default_planner_timeout_seconds")]
     pub planner_timeout_seconds: u64,
+    /// Planner / Pre-flight 单次 LLM 请求的 `max_tokens`。
+    ///
+    /// 曾写死 4096，对推理模型是**必然的规划失败**：`deepseek-v4-pro` 这类模型先吐
+    /// `reasoning_content` 再吐正文，4096 常常在思考链结束前就撞顶 →
+    /// `stop_reason=length` + 零个 tool_call。planner 把"被截断"误判成"模型在自由
+    /// 发挥"，两轮后 abort，用户看到 "produced text without using tools"——而实际
+    /// 一个字符的 text 都没有。生产日志实录：output_tokens=4096, tool_calls=0,
+    /// 62s，连续两轮同因。
+    ///
+    /// 16384 与 `agent_max_output_tokens` 对齐；撞顶时引擎还会按
+    /// [`crate::agent::engine::compute_escalated_cap`] 自动升档一次再重试。
+    #[serde(default = "default_planner_max_output_tokens")]
+    pub planner_max_output_tokens: u32,
     /// 永久白名单（顶级域名，如 `example.com`），匹配 `host` 末尾。
     #[serde(default)]
     pub planner_fetch_allowlist: Vec<String>,
@@ -254,6 +276,9 @@ fn default_planner_max_steps() -> u32 {
 fn default_planner_timeout_seconds() -> u64 {
     600
 }
+fn default_planner_max_output_tokens() -> u32 {
+    16384
+}
 fn default_planner_max_fetches() -> u32 {
     10
 }
@@ -406,6 +431,7 @@ impl Default for AppConfig {
             max_concurrent_agents: 3,
             planner_max_steps: default_planner_max_steps(),
             planner_timeout_seconds: default_planner_timeout_seconds(),
+            planner_max_output_tokens: default_planner_max_output_tokens(),
             planner_fetch_allowlist: Vec::new(),
             planner_max_fetches_per_session: default_planner_max_fetches(),
             max_agent_steps: default_max_agent_steps(),
@@ -446,7 +472,35 @@ impl ConfigManager {
         let config_path = data_dir.join("config.json");
         let config = if config_path.exists() {
             let data = std::fs::read_to_string(&config_path).unwrap_or_default();
-            serde_json::from_str(&data).unwrap_or_default()
+            match serde_json::from_str::<AppConfig>(&data) {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    // 有了容器级 serde(default) 之后，走到这里意味着**结构性**损坏
+                    // （截断的 JSON、字段类型写错），不是"少个 key"。此时静默 default
+                    // 会让用户以为配置丢了却查不到任何线索——至少留一条日志，
+                    // 并保住能救的部分：api_keys 单独抢救，否则用户得重新贴 key。
+                    tracing::error!(
+                        error = %e,
+                        path = %config_path.display(),
+                        "config.json failed to parse; falling back to defaults"
+                    );
+                    let mut cfg = AppConfig::default();
+                    if let Some(keys) = serde_json::from_str::<serde_json::Value>(&data)
+                        .ok()
+                        .and_then(|v| v.get("api_keys").cloned())
+                        .and_then(|v| {
+                            serde_json::from_value::<HashMap<String, String>>(v).ok()
+                        })
+                    {
+                        tracing::warn!(
+                            key_count = keys.len(),
+                            "recovered api_keys from unparseable config.json"
+                        );
+                        cfg.api_keys = keys;
+                    }
+                    cfg
+                }
+            }
         } else {
             AppConfig::default()
         };
@@ -491,6 +545,11 @@ pub struct ConfigResponse {
     pub max_agent_steps: u32,
     pub agent_timeout_seconds: u64,
     pub agent_step_idle_seconds: u64,
+    /// 单次 LLM 输出上限。两条链路分开：agent_* 管 coding agent / chat，
+    /// planner_* 管 Pre-flight 与 Planner。撞顶时都会自动升档一次再重试，
+    /// 但初值太低会让推理模型把整个预算烧在 thinking 上，一个字都吐不出来。
+    pub agent_max_output_tokens: u32,
+    pub planner_max_output_tokens: u32,
     /// i18n: BCP 47 tag, e.g. "en-US" / "zh-CN"
     pub language: String,
     // Single-Agent Uplift P0-2 / P1-2
@@ -525,6 +584,8 @@ pub fn get_config(app: tauri::AppHandle) -> Result<ConfigResponse, String> {
         max_agent_steps: config.max_agent_steps,
         agent_timeout_seconds: config.agent_timeout_seconds,
         agent_step_idle_seconds: config.agent_step_idle_seconds,
+        agent_max_output_tokens: config.agent_max_output_tokens,
+        planner_max_output_tokens: config.planner_max_output_tokens,
         language: config.language.clone(),
         agent_output_token_budget: config.agent_output_token_budget,
         agent_fallback_model: config.agent_fallback_model.clone(),
@@ -565,6 +626,8 @@ pub struct UpdateConfigRequest {
     pub max_agent_steps: Option<u32>,
     pub agent_timeout_seconds: Option<u64>,
     pub agent_step_idle_seconds: Option<u64>,
+    pub agent_max_output_tokens: Option<u32>,
+    pub planner_max_output_tokens: Option<u32>,
     /// i18n: BCP 47 tag。前端传入后立即调用 i18n.changeLanguage 同步。
     pub language: Option<String>,
     // Single-Agent Uplift P0-2 / P1-2
@@ -610,6 +673,14 @@ pub fn update_config(app: tauri::AppHandle, request: UpdateConfigRequest) -> Res
         if let Some(v) = request.agent_step_idle_seconds {
             // 0 = 关闭 idle 检测；否则至少 5s 防误杀。
             config.agent_step_idle_seconds = if v == 0 { 0 } else { v.max(5) };
+        }
+        // 下限 1024：低于这个值推理模型必然一个字都吐不出来，等于把主链路配死。
+        // 上限 512K：DeepSeek-V4 的 384K 之上再留一档，挡住误填 1e9。
+        if let Some(v) = request.agent_max_output_tokens {
+            config.agent_max_output_tokens = v.clamp(1024, 524_288);
+        }
+        if let Some(v) = request.planner_max_output_tokens {
+            config.planner_max_output_tokens = v.clamp(1024, 524_288);
         }
         if let Some(v) = request.agent_output_token_budget {
             // 上限 1M 对绝大多数 long-context 模型够用（Gemini 2M 是异类，且 1M
@@ -938,4 +1009,47 @@ pub async fn test_tool_summarizer_connection(
             })?;
 
     Ok(summarizer.health_check().await)
+}
+
+#[cfg(test)]
+mod output_token_config_tests {
+    //! 守两件事：默认值不能低到让推理模型必然失败；用户填的值不能低到同样效果。
+    //!
+    //! 1024 这个下限不是防御性编程的装饰——`planner_max_output_tokens = 0`
+    //! 会让每一次签约请求都以 `stop_reason=length` + 空正文告终，而报错文案
+    //! 恰好指向"去 Settings 调大"，形成一个用户自己走不出去的环。
+    use super::*;
+
+    #[test]
+    fn defaults_leave_room_for_reasoning_models() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.agent_max_output_tokens, 16384);
+        assert_eq!(cfg.planner_max_output_tokens, 16384);
+    }
+
+    /// `#[serde(default)]` 的实际效果：老用户的 config.json 里没有这两个 key，
+    /// 反序列化后必须拿到默认值而不是 0——否则一次升级就把主链路配死。
+    ///
+    /// 更重要的是钉住**容器级** default：早期字段（api_keys / base_url / provider…）
+    /// 曾经是必填的，配上 `ConfigManager::load` 的 `unwrap_or_default()`，
+    /// 缺任何一个 key 都会让整份配置（含 API key）静默重置。
+    #[test]
+    fn missing_keys_deserialize_to_defaults() {
+        let json = r#"{"api_keys":{"deepseek":"sk-live"},"default_model":"deepseek-v4-pro"}"#;
+        let cfg: AppConfig = serde_json::from_str(json).expect("partial config must deserialize");
+        assert_eq!(cfg.planner_max_output_tokens, 16384);
+        assert_eq!(cfg.agent_max_output_tokens, 16384);
+        assert_eq!(cfg.default_model, "deepseek-v4-pro");
+        // 没写的字段回落到默认值，而不是把整份配置连同 api_keys 一起丢掉
+        assert_eq!(cfg.api_keys.get("deepseek").map(String::as_str), Some("sk-live"));
+        assert_eq!(cfg.provider, AppConfig::default().provider);
+    }
+
+    /// 一个未知字段（降级回旧版本时必然发生）不该让配置无法解析。
+    #[test]
+    fn unknown_fields_are_ignored() {
+        let json = r#"{"api_keys":{},"some_future_field":123}"#;
+        let cfg: AppConfig = serde_json::from_str(json).expect("unknown fields must be tolerated");
+        assert_eq!(cfg.planner_max_output_tokens, 16384);
+    }
 }

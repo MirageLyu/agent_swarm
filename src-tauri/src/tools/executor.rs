@@ -1081,6 +1081,16 @@ impl ToolExecutor {
         }
         // 始终 color=never，避免前端拿到 ANSI 控制字符。
         args.push("--color=never".into());
+        // 结果顺序必须确定。rg 默认多线程并行遍历目录，同一次查询的输出顺序
+        // 在不同运行之间会变——这不只是让 alias 一致性测试偶发失败，更直接的
+        // 代价在运行时：
+        //   - agent 两次跑同一个 grep 拿到不同排列，会以为代码库变了
+        //   - 并行 agent 的探查缓存以「工具 + 参数」为 key 复用结果，输出顺序
+        //     不稳会让同一份证据在不同 agent 眼里长得不一样，去重直接失效
+        //   - head_limit 截断时取的是"前 N 行"，顺序不定就等于**随机取子集**
+        // `--sort=path` 会关掉并行遍历（rg 的已知代价）；在这里换确定性是值得的，
+        // 因为 grep 的输出会进 LLM 上下文和缓存，不是给人扫一眼的终端输出。
+        args.push("--sort=path".into());
         // 用 -e 把 pattern 当字面参数传，避免 pattern 以 `-` 开头被当 flag。
         args.push("-e".into());
         args.push(pattern.into());
@@ -4690,6 +4700,41 @@ mod tests {
             out.content.contains("truncated after 3 lines"),
             "got:\n{}",
             out.content
+        );
+    }
+
+    /// grep 的输出顺序必须在多次运行之间稳定。
+    ///
+    /// rg 默认并行遍历目录，输出顺序随线程调度变化。这条测试守的是 `--sort=path`：
+    /// 顺序不稳时，探查缓存会把同一份证据当成不同结果（并行去重失效），
+    /// head_limit 截断也会退化成"随机取子集"。
+    #[tokio::test]
+    async fn grep_file_order_is_deterministic_across_runs() {
+        let (dir, exec) = setup();
+        for i in 0..12 {
+            fs::write(dir.path().join(format!("f{i:02}.rs")), "needle\n").unwrap();
+        }
+        let args = serde_json::json!({
+            "pattern": "needle",
+            "output_mode": "files_with_matches"
+        });
+
+        let first = exec.execute("grep", &args).await;
+        assert!(!first.is_error, "got: {}", first.content);
+        for _ in 0..5 {
+            let again = exec.execute("grep", &args).await;
+            assert_eq!(
+                first.content, again.content,
+                "grep file order must be stable across runs"
+            );
+        }
+
+        let mut sorted = first.content.lines().collect::<Vec<_>>();
+        sorted.sort_unstable();
+        assert_eq!(
+            first.content.lines().collect::<Vec<_>>(),
+            sorted,
+            "files_with_matches should come back in path order"
         );
     }
 

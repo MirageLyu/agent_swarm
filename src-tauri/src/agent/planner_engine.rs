@@ -21,6 +21,7 @@ use tauri::{Emitter, Manager};
 use tokio::sync::{mpsc, Mutex};
 use uuid::Uuid;
 
+use crate::agent::engine::compute_escalated_cap;
 use crate::agent::planner::{parse_and_validate, PlannerError, PlannerOutput};
 use crate::agent::planner_fetch::FetchPolicy;
 use crate::agent::planner_state::{ContractGuardrail, PlannerState};
@@ -30,7 +31,7 @@ use crate::agent::planner_tools::{
 use crate::commands::ConfigManager;
 use crate::db::{queries, Database};
 use crate::llm::{
-    stream_chat_with_idle_guard, ContentBlock, LlmProvider, LlmRequest, Message, MessageRole,
+    stream_chat_with_idle_guard_full, ContentBlock, LlmProvider, LlmRequest, Message, MessageRole,
     StreamChunk, StreamChunkKind, DEFAULT_STREAM_IDLE_TIMEOUT,
 };
 
@@ -45,10 +46,26 @@ use crate::llm::{
 ///    用户可在 Settings 调整，对超长 mission 提供逃生通道。
 /// 3. **Step 上限**（`PLANNER_MAX_STEPS`）独立兜底，防止死循环。
 const PLANNER_FALLBACK_WALL_TIMEOUT: Duration = Duration::from_secs(600);
-/// 最大 LLM 迭代次数（每次 = 一轮 stream_chat）
-const PLANNER_MAX_STEPS: u32 = 30;
-/// 单次 LLM 输出 token 上限
-const PLANNER_MAX_OUTPUT_TOKENS: u32 = 4096;
+/// 最大 LLM 迭代次数（每次 = 一轮 stream_chat）。
+///
+/// 仅作为 `AppConfig.planner_max_steps` 缺省时的兜底——之前这个常量是**唯一**
+/// 真源，配置项写了却没人读，用户在 Settings 调大完全不生效。
+const PLANNER_FALLBACK_MAX_STEPS: u32 = 80;
+/// 单次 LLM 输出 token 上限的兜底值。真源是 `AppConfig.planner_max_output_tokens`。
+const PLANNER_FALLBACK_MAX_OUTPUT_TOKENS: u32 = 16384;
+
+/// 撞顶已到升档上限后，"请缩短思考"这条提示最多重发几次。
+///
+/// 2 次而非无限：这条提示对**偶发**的过度思考有效（换个说法模型就收敛了），
+/// 但如果模型在这个任务上稳定需要超预算的推理，再多说几遍也只是烧钱和拖时间。
+/// 2 次之后转成一条能照着做的错误，比让用户盯着转圈更诚实。
+const PLANNER_TRUNCATION_NUDGE_LIMIT: u32 = 2;
+
+/// 连续几轮"只有散文没有工具调用"就放弃。
+///
+/// **连续**是关键：旧代码用的是 `iteration >= 2`（累计），跑了 30 轮工具调用、
+/// 第 31 轮偶发一次散文也会立刻 abort，把前面 30 轮的规划成果一起丢掉。
+const PLANNER_PROSE_STREAK_LIMIT: u32 = 2;
 
 /// FM-15 FR-06.1 (S1 缩减版): Planner Agent Loop system prompt。
 /// 不含 skill / artifact / contract / fetch_url——这些将在 S2/S3/S4 加入。
@@ -224,10 +241,122 @@ pub struct PlannerRunRequest<'a> {
     pub contract_id: Option<&'a str>,
 }
 
+/// planner loop 遇到"零 tool_call"时的连击状态。
+///
+/// 单独建模而不是散在 loop 里的四个 `let mut`：这套状态机的行为**必须可单测**。
+/// 它守的正是用户实际撞上的那条链路（签约 → planner 撞 max_tokens → 报
+/// "produced text without using tools"），而 loop 本体要真 AppHandle + 真 DB +
+/// 真 provider 才能跑，单测进不去。把决策抽成纯函数后，policy 只有一份，
+/// 测试直接断言状态转移。
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct NoToolCallState {
+    /// 连续撞顶次数，只用于错误文案里的"连撞几次"。
+    pub truncation_streak: u32,
+    /// "缩短思考"提示已用配额。与 `truncation_streak` 分开计，否则升档那一轮
+    /// 也会吃掉一个 nudge 名额，实际重试次数少于常量写的值。
+    pub truncation_nudges: u32,
+    /// 升档只允许一次。
+    pub escalated_cap_used: bool,
+    /// 连续几轮只有散文没有工具调用。**连续**是关键，见 `Prose` 分支。
+    pub prose_streak: u32,
+}
+
+/// 零 tool_call 时的下一步动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoToolCallAction {
+    /// 抬输出预算到 `new_cap`，重发同一 prompt。
+    EscalateCap { old_cap: u32, new_cap: u32 },
+    /// 预算已到顶，改从另一头下手：要求模型少想、直接吐工具调用。
+    NudgeShorterReasoning { cap: u32, nudge: u32 },
+    /// 升档 + nudge 都无效，放弃并给一条照着做就能解决的错误。
+    GiveUpTruncated { cap: u32, attempts: u32 },
+    /// 模型自愿收尾在写散文，nudge 拉回工具流程。
+    NudgeUseTools,
+    /// 连续散文超限，放弃。
+    GiveUpProse,
+}
+
+impl NoToolCallState {
+    /// 决定零 tool_call 这一轮怎么处理，并就地推进状态。
+    ///
+    /// 零 tool_call 有**两个完全不同的成因**，混在一起处理就必然误诊：
+    ///
+    /// (a) `stop_reason` 表示截断 —— 输出被 max_tokens 砍断。推理模型把预算
+    ///     全烧在 `reasoning_content` 上，正文和工具调用都还没开始。此时
+    ///     "请继续使用工具"这种 nudge 是纯粹的浪费：上下文只会更长，思考负担
+    ///     一点没减，下一轮必然又撞顶。要做的是**抬预算**。
+    /// (b) 其他 stop_reason —— 模型确实自愿收了尾，在做 free-form 总结。
+    ///     这才是 nudge 的适用场景。
+    ///
+    /// 之前两者共用一条"iteration >= 2 就 abort"的路径，于是 (a) 报出
+    /// "produced text without using tools"——而 (a) 恰恰连一个字符的 text
+    /// 都没有。用户照着这句话去改需求描述，方向完全是反的。
+    pub(crate) fn advance(
+        &mut self,
+        truncated: bool,
+        current_cap: u32,
+        escalated_cap: u32,
+        nudge_limit: u32,
+        prose_limit: u32,
+    ) -> NoToolCallAction {
+        if truncated {
+            self.truncation_streak += 1;
+            if !self.escalated_cap_used && escalated_cap > current_cap {
+                self.escalated_cap_used = true;
+                return NoToolCallAction::EscalateCap {
+                    old_cap: current_cap,
+                    new_cap: escalated_cap,
+                };
+            }
+            if self.truncation_nudges < nudge_limit {
+                self.truncation_nudges += 1;
+                return NoToolCallAction::NudgeShorterReasoning {
+                    cap: current_cap,
+                    nudge: self.truncation_nudges,
+                };
+            }
+            return NoToolCallAction::GiveUpTruncated {
+                cap: current_cap,
+                attempts: self.truncation_streak,
+            };
+        }
+
+        self.truncation_streak = 0;
+        self.prose_streak += 1;
+        if self.prose_streak >= prose_limit {
+            NoToolCallAction::GiveUpProse
+        } else {
+            NoToolCallAction::NudgeUseTools
+        }
+    }
+
+    /// 拿到工具调用就说明这一轮翻过去了，两个连击计数都清零。
+    ///
+    /// 漏掉 `prose_streak` 的清零会让"连续两轮"退化成"累计两轮"——跑了 30 轮
+    /// 工具调用、第 31 轮偶发一次散文也会立刻 abort，整张 DAG 连同前面 30 轮的
+    /// 成果一起丢。偶发一次散文是正常的模型抖动，nudge 一下就回来了。
+    pub(crate) fn on_tool_round(&mut self) {
+        self.truncation_streak = 0;
+        self.prose_streak = 0;
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PlannerEngineError {
     #[error("Planner LLM error: {0}")]
     Llm(String),
+    /// LLM 输出被 `max_tokens` 截断且一个工具调用都没吐出来，升档重试后依然如此。
+    ///
+    /// 单独成一类而不是并进 [`Self::Llm`]，是因为**误诊比失败本身更贵**。这个场景
+    /// 原本报的是 "produced text without using tools"，把用户引向"我的需求写得太模糊
+    /// 导致模型在瞎聊"——而真相是模型连一个字符的正文都没吐出来，全部预算被
+    /// `reasoning_content` 吃光。方向完全相反：该调预算，不是改需求。
+    #[error(
+        "Planner output was truncated at the {cap} token cap {attempts}x in a row with no tool \
+         call — the model spent the whole budget on reasoning. Raise \
+         planner_max_output_tokens in Settings, or pick a model that reasons less."
+    )]
+    OutputTruncated { cap: u32, attempts: u32 },
     #[error("Planner timed out after {0}s")]
     Timeout(u64),
     #[error("Planner exhausted {0} steps without finalizing the plan")]
@@ -443,9 +572,32 @@ impl PlannerEngine {
         let mut step_no: i64 = 0;
         let mut total_tokens: u64 = 0;
 
+        // 两个上限从配置读，常量只作兜底。之前 max_steps 写死 30 而配置项
+        // `planner_max_steps`（默认 80）从头到尾没人读过。
+        let (max_steps, base_cap) = self
+            .app_handle
+            .try_state::<ConfigManager>()
+            .map(|c| {
+                let snap = c.get_config_snapshot();
+                (
+                    snap.planner_max_steps.max(1),
+                    snap.planner_max_output_tokens.max(1024),
+                )
+            })
+            .unwrap_or((
+                PLANNER_FALLBACK_MAX_STEPS,
+                PLANNER_FALLBACK_MAX_OUTPUT_TOKENS,
+            ));
+
+        // 当前生效的输出预算。撞顶（`stop_reason=length` 且零 tool_call）时升一档
+        // 重试，见下方 truncation 分支。
+        let mut current_cap = base_cap;
+        // 零 tool_call 的连击状态机。行为契约与单测见 [`NoToolCallState`]。
+        let mut no_tool = NoToolCallState::default();
+
         loop {
-            if iteration >= PLANNER_MAX_STEPS {
-                return Err(PlannerEngineError::StepBudgetExhausted(PLANNER_MAX_STEPS));
+            if iteration >= max_steps {
+                return Err(PlannerEngineError::StepBudgetExhausted(max_steps));
             }
             iteration += 1;
 
@@ -454,7 +606,7 @@ impl PlannerEngine {
                 system: Some(PLANNER_SYSTEM_PROMPT_V2.to_string()),
                 messages: messages.clone(),
                 tools: tools.clone(),
-                max_tokens: PLANNER_MAX_OUTPUT_TOKENS,
+                max_tokens: current_cap,
                 provider_extras: None,
             };
 
@@ -510,13 +662,91 @@ impl PlannerEngine {
             });
 
             if tool_uses.is_empty() {
-                // 没有 tool_use 也没 finalize → 模型可能在做 free-form 总结
-                // 注入 nudge 重新拉回工具流程
-                if iteration >= 2 {
-                    return Err(PlannerEngineError::Llm(
-                        "Planner produced text without using tools twice in a row. Aborting."
-                            .into(),
-                    ));
+                // 决策全在 [`NoToolCallState::advance`]（纯函数、有单测），这里只负责
+                // 把决策落到 messages / cap / 事件上。
+                let truncated =
+                    crate::agent::stop_reason_is_truncation(&response.stop_reason);
+                let escalated =
+                    compute_escalated_cap(self.provider.name(), &self.model, current_cap);
+                let action = no_tool.advance(
+                    truncated,
+                    current_cap,
+                    escalated,
+                    PLANNER_TRUNCATION_NUDGE_LIMIT,
+                    PLANNER_PROSE_STREAK_LIMIT,
+                );
+
+                // 升档 / nudge 两条路都要 pop 掉半截 assistant 消息：它们都等于
+                // 重发，留着被砍断的输出 + 同样的 prompt，模型行为不确定。
+                // 同 engine.rs P1-3 升档分支的处理。
+                let pop_truncated_assistant = |messages: &mut Vec<Message>| {
+                    if matches!(messages.last().map(|m| &m.role), Some(MessageRole::Assistant)) {
+                        messages.pop();
+                    }
+                };
+
+                match action {
+                    NoToolCallAction::EscalateCap { old_cap, new_cap } => {
+                        current_cap = new_cap;
+                        pop_truncated_assistant(&mut messages);
+                        tracing::warn!(
+                            session_id = %session_id,
+                            iteration,
+                            old_cap,
+                            new_cap,
+                            "planner output truncated with zero tool calls; escalating cap and retrying same prompt"
+                        );
+                        self.emit_step(&PlannerStepEvent {
+                            session_id: session_id.to_string(),
+                            step_no,
+                            kind: "text".into(),
+                            tool_name: None,
+                            tool_args: None,
+                            tool_result: None,
+                            text_content: Some(format!(
+                                "模型输出在 {old_cap} token 处被截断且未产生工具调用，\
+                                 已自动把输出预算升到 {new_cap} 重试。"
+                            )),
+                            error: None,
+                        });
+                        continue;
+                    }
+                    NoToolCallAction::NudgeShorterReasoning { cap, nudge } => {
+                        pop_truncated_assistant(&mut messages);
+                        tracing::warn!(
+                            session_id = %session_id,
+                            iteration,
+                            cap,
+                            nudge,
+                            "planner truncated at max cap; asking model to shorten reasoning"
+                        );
+                        messages.push(Message {
+                            role: MessageRole::User,
+                            content: vec![ContentBlock::Text {
+                                text: format!(
+                                    "[System] Your previous response hit the {cap}-token \
+                                     output limit before emitting any tool call — the entire budget \
+                                     went to internal reasoning. Do NOT reason at length. Emit ONE \
+                                     tool call immediately as your very first output, with minimal \
+                                     preamble. If you were mid-plan, call propose_task for the next \
+                                     single task rather than re-deriving the whole plan."
+                                ),
+                            }],
+                            cache_control: None,
+                        });
+                        continue;
+                    }
+                    NoToolCallAction::GiveUpTruncated { cap, attempts } => {
+                        return Err(PlannerEngineError::OutputTruncated { cap, attempts });
+                    }
+                    NoToolCallAction::GiveUpProse => {
+                        return Err(PlannerEngineError::Llm(format!(
+                            "Planner returned no tool call twice in a row (stop_reason={}). \
+                             The model is answering in prose instead of driving the planning tools.",
+                            response.stop_reason
+                        )));
+                    }
+                    NoToolCallAction::NudgeUseTools => {}
                 }
                 messages.push(Message {
                     role: MessageRole::User,
@@ -530,6 +760,8 @@ impl PlannerEngine {
                 });
                 continue;
             }
+
+            no_tool.on_tool_round();
 
             // 依次执行每个 tool_use；finalize_plan 命中即终止
             let mut tool_results: Vec<ContentBlock> = Vec::new();
@@ -650,11 +882,13 @@ impl PlannerEngine {
             }
         });
 
-        let result = stream_chat_with_idle_guard(
+        let result = stream_chat_with_idle_guard_full(
             self.provider.clone(),
             request,
             tx,
             DEFAULT_STREAM_IDLE_TIMEOUT,
+            tokio_util::sync::CancellationToken::new(),
+            crate::agent::stream_retry_policy_from_config(&self.app_handle),
         )
         .await;
         let _ = forwarder.await;
@@ -776,4 +1010,163 @@ fn load_contract_payload(
         }
     }
     (out, guardrail)
+}
+
+#[cfg(test)]
+mod no_tool_call_tests {
+    use super::*;
+
+    const NUDGE_LIMIT: u32 = PLANNER_TRUNCATION_NUDGE_LIMIT;
+    const PROSE_LIMIT: u32 = PLANNER_PROSE_STREAK_LIMIT;
+
+    /// 用户实际撞上的那条链路的完整回归：签约 → planner 撞 max_tokens →
+    /// 升档 → 两次"少想" → 才放弃。**第一次撞顶不能报错**，更不能报
+    /// "produced text without using tools"。
+    #[test]
+    fn truncation_escalates_then_nudges_twice_before_giving_up() {
+        let mut s = NoToolCallState::default();
+
+        // 第 1 次：能升档就升档。
+        assert_eq!(
+            s.advance(true, 4096, 65536, NUDGE_LIMIT, PROSE_LIMIT),
+            NoToolCallAction::EscalateCap {
+                old_cap: 4096,
+                new_cap: 65536
+            }
+        );
+        // 第 2、3 次：升到顶了，改要求缩短思考。
+        assert_eq!(
+            s.advance(true, 65536, 65536, NUDGE_LIMIT, PROSE_LIMIT),
+            NoToolCallAction::NudgeShorterReasoning {
+                cap: 65536,
+                nudge: 1
+            }
+        );
+        assert_eq!(
+            s.advance(true, 65536, 65536, NUDGE_LIMIT, PROSE_LIMIT),
+            NoToolCallAction::NudgeShorterReasoning {
+                cap: 65536,
+                nudge: 2
+            }
+        );
+        // 第 4 次才放弃，且错误里带的是"撞顶 4 次"而不是"没用工具"。
+        assert_eq!(
+            s.advance(true, 65536, 65536, NUDGE_LIMIT, PROSE_LIMIT),
+            NoToolCallAction::GiveUpTruncated {
+                cap: 65536,
+                attempts: 4
+            }
+        );
+    }
+
+    /// registry 认不出模型时 `compute_escalated_cap` 返回 current，升不动。
+    /// 此时必须直接进 nudge 档，而不是白白浪费一轮重发同样的请求。
+    #[test]
+    fn no_headroom_skips_escalation_and_goes_straight_to_nudge() {
+        let mut s = NoToolCallState::default();
+        assert_eq!(
+            s.advance(true, 16384, 16384, NUDGE_LIMIT, PROSE_LIMIT),
+            NoToolCallAction::NudgeShorterReasoning {
+                cap: 16384,
+                nudge: 1
+            }
+        );
+        assert!(!s.escalated_cap_used, "没升成不该占掉升档名额");
+    }
+
+    /// 升档只做一次：升完再撞顶就得换招，不能来回抬预算。
+    #[test]
+    fn escalation_happens_at_most_once() {
+        let mut s = NoToolCallState::default();
+        s.advance(true, 4096, 32768, NUDGE_LIMIT, PROSE_LIMIT);
+        // 即使 registry 还能给出更高的 cap，也不再升。
+        assert!(matches!(
+            s.advance(true, 32768, 65536, NUDGE_LIMIT, PROSE_LIMIT),
+            NoToolCallAction::NudgeShorterReasoning { .. }
+        ));
+    }
+
+    /// 升档那一轮不能吃掉 nudge 配额——否则实际重试次数少于常量写的值。
+    #[test]
+    fn escalation_does_not_consume_a_nudge() {
+        let mut s = NoToolCallState::default();
+        s.advance(true, 4096, 65536, NUDGE_LIMIT, PROSE_LIMIT);
+        assert_eq!(s.truncation_nudges, 0);
+    }
+
+    /// 核心回归：判据是**连续**两轮散文，不是"累计两轮"。
+    /// 旧代码是 `iteration >= 2`，30 轮工具调用后偶发一次散文就会 abort，
+    /// 把整张 DAG 连同前面的成果一起丢掉。
+    #[test]
+    fn prose_streak_is_consecutive_not_cumulative() {
+        let mut s = NoToolCallState::default();
+        for _ in 0..30 {
+            // 第 1 次散文 → nudge，然后模型回到工具流程。
+            assert_eq!(
+                s.advance(false, 16384, 16384, NUDGE_LIMIT, PROSE_LIMIT),
+                NoToolCallAction::NudgeUseTools
+            );
+            s.on_tool_round();
+        }
+        // 跑了 30 轮，第 31 次散文依然只是 nudge。
+        assert_eq!(
+            s.advance(false, 16384, 16384, NUDGE_LIMIT, PROSE_LIMIT),
+            NoToolCallAction::NudgeUseTools
+        );
+        // 真·连续第二次才放弃。
+        assert_eq!(
+            s.advance(false, 16384, 16384, NUDGE_LIMIT, PROSE_LIMIT),
+            NoToolCallAction::GiveUpProse
+        );
+    }
+
+    /// 截断和散文是两个独立成因，各自的连击计数不能互相污染。
+    #[test]
+    fn truncation_and_prose_counters_do_not_bleed_into_each_other() {
+        let mut s = NoToolCallState::default();
+        s.advance(false, 16384, 16384, NUDGE_LIMIT, PROSE_LIMIT); // 散文 1
+        assert_eq!(s.prose_streak, 1);
+        // 中间来一次截断：prose 计数不清零（模型没成功用工具），
+        // 但截断路径不会因为 prose_streak=1 就走 GiveUpProse。
+        assert!(matches!(
+            s.advance(true, 4096, 65536, NUDGE_LIMIT, PROSE_LIMIT),
+            NoToolCallAction::EscalateCap { .. }
+        ));
+        assert_eq!(s.truncation_streak, 1);
+        // 一轮成功的工具调用把两个计数一起清零。
+        s.on_tool_round();
+        assert_eq!(s.prose_streak, 0);
+        assert_eq!(s.truncation_streak, 0);
+    }
+
+    /// 一次成功的工具调用之后又撞顶，`truncation_streak` 必须从头数，
+    /// 错误文案里的"连撞 N 次"才是真的连撞。
+    #[test]
+    fn tool_round_resets_truncation_streak() {
+        let mut s = NoToolCallState::default();
+        s.advance(true, 65536, 65536, NUDGE_LIMIT, PROSE_LIMIT);
+        s.advance(true, 65536, 65536, NUDGE_LIMIT, PROSE_LIMIT);
+        assert_eq!(s.truncation_streak, 2);
+        s.on_tool_round();
+        s.advance(true, 65536, 65536, NUDGE_LIMIT, PROSE_LIMIT);
+        assert_eq!(s.truncation_streak, 1);
+    }
+
+    /// 四家 provider 的截断字面量都必须能进 truncation 分支——漏一个，
+    /// 撞顶就会被当成"模型自愿收尾"，退回那条误诊路径。
+    #[test]
+    fn every_truncation_literal_takes_the_truncation_path() {
+        for sr in ["length", "max_tokens", "max_output_tokens"] {
+            let mut s = NoToolCallState::default();
+            let truncated = crate::agent::stop_reason_is_truncation(sr);
+            assert!(truncated, "{sr} must be classified as truncation");
+            assert!(
+                matches!(
+                    s.advance(truncated, 4096, 65536, NUDGE_LIMIT, PROSE_LIMIT),
+                    NoToolCallAction::EscalateCap { .. }
+                ),
+                "{sr} should escalate, not nudge-for-prose"
+            );
+        }
+    }
 }

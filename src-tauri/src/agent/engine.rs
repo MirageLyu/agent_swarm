@@ -102,6 +102,20 @@ pub(crate) fn compute_escalated_cap(provider: &str, model: &str, current: u32) -
     upper.min(ESCALATED_MAX_OUTPUT_TOKENS).max(current)
 }
 
+/// `stop_reason` 是否表示"被 max_tokens 截断"。
+///
+/// 三个字面量而非一个：Anthropic 报 `max_tokens`，OpenAI 系报 `length`，
+/// 少数 reseller 自造 `max_output_tokens`。漏掉任何一个，撞顶都会被当成
+/// "模型自愿收尾"处理——这正是 planner "produced text without using tools"
+/// 那次误诊的机制。四条链路（engine / planner / preflight / chat）共用这一个
+/// 判据，避免下次有人只在其中一处补新字面量。
+pub(crate) fn stop_reason_is_truncation(stop_reason: &str) -> bool {
+    matches!(
+        stop_reason,
+        "length" | "max_tokens" | "max_output_tokens"
+    )
+}
+
 /// 每步 LLM 请求的 max_tokens 默认值。
 /// 详细动机参见 [`AgentRunOptions::max_output_tokens`]。
 pub const DEFAULT_AGENT_MAX_OUTPUT_TOKENS: u32 = 16_384;
@@ -3075,10 +3089,7 @@ impl AgentEngine {
             //
             // ① 走 continue（不到下面 push assistant 处理）——它独立于 ②/③ 的注入路径。
             let mut pending_max_tokens_hint: Option<String> = None;
-            let is_max_tokens_hit = matches!(
-                response.stop_reason.as_str(),
-                "length" | "max_tokens" | "max_output_tokens"
-            );
+            let is_max_tokens_hit = stop_reason_is_truncation(&response.stop_reason);
 
             if is_max_tokens_hit {
                 // ① 升档分支：可以升 + 没升过
@@ -6670,6 +6681,55 @@ mod transient_network_retry_tests {
         assert_eq!(transient_network_retry_delay(1, 0).as_millis(), 250);
     }
 }
+#[cfg(test)]
+mod escalated_cap_tests {
+    //! 回归：撞顶升档这条恢复路径必须对**主力模型**真的生效。
+    //!
+    //! 这里守的不是算式（那太显然），而是"算式 × registry"的组合结果。
+    //! 生产事故正是死在组合上：`openai_compat` 在 registry 里没有对应 arm →
+    //! ctx 落到 default 的 32768 → upper = 16384 = 默认 cap → 升档静默失效，
+    //! 用户看到的却是"模型不肯用工具"。单看两边任何一侧都是"对的"。
+    use super::{compute_escalated_cap, stop_reason_is_truncation, DEFAULT_AGENT_MAX_OUTPUT_TOKENS};
+
+    #[test]
+    fn escalates_for_reasoning_models_behind_openai_compat() {
+        for model in ["deepseek-v4-pro", "qwen3-max", "glm-5"] {
+            let escalated = compute_escalated_cap(
+                "openai_compat",
+                model,
+                DEFAULT_AGENT_MAX_OUTPUT_TOKENS,
+            );
+            assert!(
+                escalated > DEFAULT_AGENT_MAX_OUTPUT_TOKENS,
+                "{model}: escalation silently disabled (got {escalated})"
+            );
+        }
+    }
+
+    /// 认不出来的模型不升档——但也绝不**降档**。caller 依赖这个单调性来判定
+    /// "升不动了，走下一档恢复"。
+    #[test]
+    fn never_returns_below_current() {
+        let current = 200_000;
+        assert_eq!(
+            compute_escalated_cap("openai_compat", "some-local-llm-v0", current),
+            current
+        );
+    }
+
+    /// 三家 provider 的截断字面量都得认。少认一个 = 撞顶被当成"模型自愿收尾"，
+    /// 走 nudge 路径 → 上下文更长 → 必然再撞顶，用户看到的是完全无关的报错。
+    #[test]
+    fn recognizes_every_provider_truncation_literal() {
+        for s in ["length", "max_tokens", "max_output_tokens"] {
+            assert!(stop_reason_is_truncation(s), "{s} must count as truncation");
+        }
+        for s in ["stop", "end_turn", "tool_use", ""] {
+            assert!(!stop_reason_is_truncation(s), "{s} must not be truncation");
+        }
+    }
+}
+
 #[cfg(test)]
 mod char_safe_excerpt_tests {
     use super::char_safe_excerpt;

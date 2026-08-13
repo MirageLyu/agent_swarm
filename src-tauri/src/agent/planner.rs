@@ -9,9 +9,10 @@ use tokio::sync::mpsc;
 use crate::agent::belief_state::{
     default_slot_definitions, ConversationPhase, PreflightBeliefState, SlotStatus,
 };
+use crate::agent::engine::compute_escalated_cap;
 use crate::agent::preflight_perf::{elapsed_ms_since, PreflightLlmTiming};
 use crate::llm::{
-    stream_chat_with_idle_guard, CacheControl, ContentBlock, LlmProvider, LlmRequest, Message,
+    stream_chat_with_idle_guard_full, CacheControl, ContentBlock, LlmProvider, LlmRequest, Message,
     MessageRole, ModelCapabilities, StreamChunk, StreamChunkKind, TokenUsage, ToolDefinition,
     DEFAULT_STREAM_IDLE_TIMEOUT,
 };
@@ -1595,6 +1596,17 @@ fn split_choice_id(s: &str) -> Option<(String, &str)> {
 }
 
 /// Pre-flight chat with dynamic prompt assembly (FM-10.3) and optional context compression (FM-10.5).
+/// Pre-flight 单次请求的 `max_tokens`，真源是 `AppConfig.planner_max_output_tokens`。
+///
+/// 取不到 ConfigManager（单测 / 早期启动）时退到与 planner_engine 相同的兜底值。
+/// 下限 1024 是为了防止用户在 Settings 里填 0 直接把 preflight 打死。
+fn preflight_max_output_tokens(app: &tauri::AppHandle) -> u32 {
+    use tauri::Manager;
+    app.try_state::<crate::ConfigManager>()
+        .map(|c| c.get_config_snapshot().planner_max_output_tokens.max(1024))
+        .unwrap_or(16384)
+}
+
 pub async fn preflight_chat(
     provider: Arc<dyn LlmProvider>,
     model: &str,
@@ -1638,7 +1650,11 @@ pub async fn preflight_chat(
         system: Some(system_prompt),
         messages: history,
         tools,
-        max_tokens: 4096,
+        // 与 planner_engine 同源的理由：4096 对推理模型是必然的空响应。
+        // 见 `AppConfig.planner_max_output_tokens` 的文档。这里读不到 config
+        // （preflight_chat 是纯函数式签名，不持有 AppHandle 之外的状态）时
+        // 用同一个缺省值。
+        max_tokens: preflight_max_output_tokens(app),
         provider_extras: None,
     };
 
@@ -1646,98 +1662,142 @@ pub async fn preflight_chat(
     // NOTE: "start" event is emitted by the caller (commands/preflight.rs)
     // so continuation calls don't re-trigger the loading state.
 
-    let (tx, mut rx) = mpsc::channel::<StreamChunk>(256);
-    let request_clone = LlmRequest {
-        model: request.model.clone(),
-        system: request.system.clone(),
-        messages: request.messages.clone(),
-        tools: request.tools.clone(),
-        max_tokens: request.max_tokens,
-        provider_extras: None,
-    };
+    // 撞顶升档：与 engine.rs 的第一档恢复同构。推理模型可能把整个预算烧在
+    // `reasoning_content` 上，`stop_reason=length` 且正文/工具调用全空——旧代码
+    // 让它一路走到 `choices_count=0` 的三层 fallback，前端表现为"AI 没反应"。
+    // 这里最多重发一次（升档后的 cap 由 registry 的 context_window 决定）。
+    let provider_name = provider.name().to_string();
+    let mut current_cap = request.max_tokens;
+    let mut escalated = false;
 
-    // 把 stream_chat 包进通用 idle 看门狗（llm::stream_guard）；
-    // 同时启 forwarder task 把 chunk 转成 preflight 事件。
-    let app_clone = app.clone();
-    let sid = session_id.to_string();
-    let full_text_buf: Arc<tokio::sync::Mutex<String>> =
-        Arc::new(tokio::sync::Mutex::new(String::new()));
-    let full_text_for_fwd = full_text_buf.clone();
-    let stream_started_at = std::time::Instant::now();
-    let first_activity_ms: Arc<tokio::sync::Mutex<Option<u64>>> =
-        Arc::new(tokio::sync::Mutex::new(None));
-    let ttft_ms: Arc<tokio::sync::Mutex<Option<u64>>> = Arc::new(tokio::sync::Mutex::new(None));
-    let first_chunk_kind: Arc<tokio::sync::Mutex<Option<String>>> =
-        Arc::new(tokio::sync::Mutex::new(None));
-    let first_activity_for_fwd = first_activity_ms.clone();
-    let ttft_for_fwd = ttft_ms.clone();
-    let first_kind_for_fwd = first_chunk_kind.clone();
+    let (response, llm_timing, mut full_text) = loop {
+        let (tx, mut rx) = mpsc::channel::<StreamChunk>(256);
+        let request_clone = LlmRequest {
+            model: request.model.clone(),
+            system: request.system.clone(),
+            messages: request.messages.clone(),
+            tools: request.tools.clone(),
+            max_tokens: current_cap,
+            provider_extras: None,
+        };
 
-    let forwarder = tokio::spawn(async move {
-        while let Some(chunk) = rx.recv().await {
-            match chunk.kind {
-                StreamChunkKind::TextDelta => {
-                    let elapsed_ms = elapsed_ms_since(stream_started_at);
-                    {
-                        let mut first_activity = first_activity_for_fwd.lock().await;
-                        if first_activity.is_none() {
-                            *first_activity = Some(elapsed_ms);
-                            *first_kind_for_fwd.lock().await = Some("text_delta".to_string());
+        // 把 stream_chat 包进通用 idle 看门狗（llm::stream_guard）；
+        // 同时启 forwarder task 把 chunk 转成 preflight 事件。
+        let app_clone = app.clone();
+        let sid = session_id.to_string();
+        let full_text_buf: Arc<tokio::sync::Mutex<String>> =
+            Arc::new(tokio::sync::Mutex::new(String::new()));
+        let full_text_for_fwd = full_text_buf.clone();
+        let stream_started_at = std::time::Instant::now();
+        let first_activity_ms: Arc<tokio::sync::Mutex<Option<u64>>> =
+            Arc::new(tokio::sync::Mutex::new(None));
+        let ttft_ms: Arc<tokio::sync::Mutex<Option<u64>>> = Arc::new(tokio::sync::Mutex::new(None));
+        let first_chunk_kind: Arc<tokio::sync::Mutex<Option<String>>> =
+            Arc::new(tokio::sync::Mutex::new(None));
+        let first_activity_for_fwd = first_activity_ms.clone();
+        let ttft_for_fwd = ttft_ms.clone();
+        let first_kind_for_fwd = first_chunk_kind.clone();
+
+        let forwarder = tokio::spawn(async move {
+            while let Some(chunk) = rx.recv().await {
+                match chunk.kind {
+                    StreamChunkKind::TextDelta => {
+                        let elapsed_ms = elapsed_ms_since(stream_started_at);
+                        {
+                            let mut first_activity = first_activity_for_fwd.lock().await;
+                            if first_activity.is_none() {
+                                *first_activity = Some(elapsed_ms);
+                                *first_kind_for_fwd.lock().await = Some("text_delta".to_string());
+                            }
                         }
-                    }
-                    {
-                        let mut ttft = ttft_for_fwd.lock().await;
-                        if ttft.is_none() {
-                            *ttft = Some(elapsed_ms);
+                        {
+                            let mut ttft = ttft_for_fwd.lock().await;
+                            if ttft.is_none() {
+                                *ttft = Some(elapsed_ms);
+                            }
                         }
+                        full_text_for_fwd.lock().await.push_str(&chunk.content);
+                        emit_preflight_event(&app_clone, &sid, "text_delta", &chunk.content);
                     }
-                    full_text_for_fwd.lock().await.push_str(&chunk.content);
-                    emit_preflight_event(&app_clone, &sid, "text_delta", &chunk.content);
+                    StreamChunkKind::ReasoningDelta => {
+                        let elapsed_ms = elapsed_ms_since(stream_started_at);
+                        {
+                            let mut first_activity = first_activity_for_fwd.lock().await;
+                            if first_activity.is_none() {
+                                *first_activity = Some(elapsed_ms);
+                                *first_kind_for_fwd.lock().await =
+                                    Some("reasoning_delta".to_string());
+                            }
+                        }
+                        emit_preflight_event(&app_clone, &sid, "reasoning_delta", &chunk.content);
+                    }
+                    StreamChunkKind::MessageStop => {}
+                    _ => {}
                 }
-                StreamChunkKind::ReasoningDelta => {
-                    let elapsed_ms = elapsed_ms_since(stream_started_at);
-                    {
-                        let mut first_activity = first_activity_for_fwd.lock().await;
-                        if first_activity.is_none() {
-                            *first_activity = Some(elapsed_ms);
-                            *first_kind_for_fwd.lock().await = Some("reasoning_delta".to_string());
-                        }
-                    }
-                    emit_preflight_event(&app_clone, &sid, "reasoning_delta", &chunk.content);
-                }
-                StreamChunkKind::MessageStop => {}
-                _ => {}
             }
+        });
+
+        let response = stream_chat_with_idle_guard_full(
+            provider.clone(),
+            request_clone,
+            tx,
+            DEFAULT_STREAM_IDLE_TIMEOUT,
+            tokio_util::sync::CancellationToken::new(),
+            crate::agent::stream_retry_policy_from_config(app),
+        )
+        .await
+        .map_err(|e| PlannerError::LlmError(e.user_message_zh()))?;
+        let _ = forwarder.await;
+        let llm_timing = PreflightLlmTiming {
+            first_activity_ms: *first_activity_ms.lock().await,
+            ttft_ms: *ttft_ms.lock().await,
+            total_ms: elapsed_ms_since(stream_started_at),
+            first_chunk_kind: first_chunk_kind.lock().await.clone(),
+        };
+        let mut full_text = full_text_buf.lock().await.clone();
+
+        if full_text.is_empty() {
+            full_text = response
+                .content
+                .iter()
+                .filter_map(|b| match b {
+                    ContentBlock::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<String>();
         }
-    });
 
-    let response = stream_chat_with_idle_guard(
-        provider.clone(),
-        request_clone,
-        tx,
-        DEFAULT_STREAM_IDLE_TIMEOUT,
-    )
-    .await
-    .map_err(|e| PlannerError::LlmError(e.user_message_zh()))?;
-    let _ = forwarder.await;
-    let llm_timing = PreflightLlmTiming {
-        first_activity_ms: *first_activity_ms.lock().await,
-        ttft_ms: *ttft_ms.lock().await,
-        total_ms: elapsed_ms_since(stream_started_at),
-        first_chunk_kind: first_chunk_kind.lock().await.clone(),
+        let truncated =
+            crate::agent::engine::stop_reason_is_truncation(&response.stop_reason);
+        let empty_payload = full_text.trim().is_empty()
+            && !response
+                .content
+                .iter()
+                .any(|b| matches!(b, ContentBlock::ToolUse { .. }));
+
+        if truncated && empty_payload && !escalated {
+            let next_cap = compute_escalated_cap(&provider_name, model, current_cap);
+            if next_cap > current_cap {
+                tracing::warn!(
+                    from_cap = current_cap,
+                    to_cap = next_cap,
+                    output_tokens = response.usage.output_tokens,
+                    "preflight truncated with empty payload — escalating max_tokens and retrying"
+                );
+                current_cap = next_cap;
+                escalated = true;
+                continue;
+            }
+            // 升不动（registry 认不出模型 / ctx 太小）——不再空转，落到下面的
+            // fallback 分支，由调用方拿到 choices_count=0 的可见结果。
+            tracing::warn!(
+                cap = current_cap,
+                "preflight truncated with empty payload but cap cannot be escalated"
+            );
+        }
+
+        break (response, llm_timing, full_text);
     };
-    let mut full_text = full_text_buf.lock().await.clone();
-
-    if full_text.is_empty() {
-        full_text = response
-            .content
-            .iter()
-            .filter_map(|b| match b {
-                ContentBlock::Text { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<String>();
-    }
 
     // Check for tool_calls in the response
     let has_tool_calls = response

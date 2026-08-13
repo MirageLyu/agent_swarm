@@ -39,6 +39,11 @@ export function SettingsView() {
   const [maxSteps, setMaxSteps] = useState("");
   const [agentTimeout, setAgentTimeout] = useState("");
   const [stepIdle, setStepIdle] = useState("");
+  // 单次输出上限：agent 链路与 planner 链路分开。之所以必须出现在 UI 上，
+  // 是因为撞顶时的错误提示会明确让用户"来 Settings 调大"——提示指向一个
+  // 不存在的输入框比不提示更糟。
+  const [agentMaxOutput, setAgentMaxOutput] = useState("");
+  const [plannerMaxOutput, setPlannerMaxOutput] = useState("");
   // P0-2 / P1-2: 把这三个字段也纳入 dirty diff，避免改了不保存的体验割裂。
   const [outputTokenBudget, setOutputTokenBudget] = useState("");
   const [fallbackModel, setFallbackModel] = useState("");
@@ -54,6 +59,8 @@ export function SettingsView() {
     maxSteps !== String(config.max_agent_steps) ||
     agentTimeout !== String(config.agent_timeout_seconds) ||
     stepIdle !== String(config.agent_step_idle_seconds) ||
+    agentMaxOutput !== String(config.agent_max_output_tokens) ||
+    plannerMaxOutput !== String(config.planner_max_output_tokens) ||
     outputTokenBudget !== String(config.agent_output_token_budget) ||
     fallbackModel !== config.agent_fallback_model ||
     fallbackSticky !== config.agent_fallback_sticky
@@ -68,6 +75,8 @@ export function SettingsView() {
     setMaxSteps(String(c.max_agent_steps));
     setAgentTimeout(String(c.agent_timeout_seconds));
     setStepIdle(String(c.agent_step_idle_seconds));
+    setAgentMaxOutput(String(c.agent_max_output_tokens));
+    setPlannerMaxOutput(String(c.planner_max_output_tokens));
     setOutputTokenBudget(String(c.agent_output_token_budget));
     setFallbackModel(c.agent_fallback_model);
     setFallbackSticky(c.agent_fallback_sticky);
@@ -110,6 +119,10 @@ export function SettingsView() {
         max_agent_steps: parseInt(maxSteps, 10) || 80,
         agent_timeout_seconds: parseInt(agentTimeout, 10) || 1800,
         agent_step_idle_seconds: Math.max(0, parseInt(stepIdle, 10) || 0),
+        // 空串 / NaN 落回默认值而非 0——0 会被后端 clamp 到 1024，用户看到
+        // 一个自己没填过的数字，不如直接给回默认。
+        agent_max_output_tokens: parseInt(agentMaxOutput, 10) || 16384,
+        planner_max_output_tokens: parseInt(plannerMaxOutput, 10) || 16384,
         // P0-2 / P1-2: empty string + parseInt = NaN，用 || 0 / "" 兜底。
         // 后端 update_config 会 clamp 上限并把空字符串当作 "关闭"。
         agent_output_token_budget: Math.max(0, parseInt(outputTokenBudget, 10) || 0),
@@ -297,6 +310,30 @@ export function SettingsView() {
             placeholder="60"
           />
           <p className={styles.hint}>{t("stepIdleHint")}</p>
+        </div>
+        <div className={styles.field}>
+          <div className={styles.fieldHeader}>
+            <span>{t("agentMaxOutputLabel")}</span>
+          </div>
+          <Input
+            type="number"
+            value={agentMaxOutput}
+            onChange={(e) => setAgentMaxOutput(e.target.value)}
+            placeholder="16384"
+          />
+          <p className={styles.hint}>{t("agentMaxOutputHint")}</p>
+        </div>
+        <div className={styles.field}>
+          <div className={styles.fieldHeader}>
+            <span>{t("plannerMaxOutputLabel")}</span>
+          </div>
+          <Input
+            type="number"
+            value={plannerMaxOutput}
+            onChange={(e) => setPlannerMaxOutput(e.target.value)}
+            placeholder="16384"
+          />
+          <p className={styles.hint}>{t("plannerMaxOutputHint")}</p>
         </div>
       </div>
 
