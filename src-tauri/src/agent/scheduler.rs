@@ -11,7 +11,8 @@ use crate::agent::conflict_resolver::LlmProviderResolver;
 use crate::agent::delivery::generate_and_persist_degraded_delivery;
 use crate::agent::engine::AgentRunOptions;
 use crate::agent::guardrail::{parse_guardrails, Guardrail};
-use crate::agent::{AgentEngine, AgentRegistry, AgentStatus, EvaluatorAgent};
+use crate::agent::tick;
+use crate::agent::{rework, AgentEngine, AgentRegistry, AgentStatus, EvaluatorAgent};
 use crate::commands::{build_provider, ConfigManager};
 use crate::db::queries;
 use crate::db::Database;
@@ -72,6 +73,32 @@ pub struct TaskBasePreparedPayload {
     pub layer_summary: String,
 }
 
+/// 一波返工展开后广播给前端：DAG 结构变了，需要整体重取而非增量打补丁。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReworkWaveSpawnedPayload {
+    pub mission_id: String,
+    pub wave_id: String,
+    pub defect_id: String,
+    /// 新链头 = 缺陷节点的克隆，前端用它做视图定位。
+    pub root_clone_id: String,
+    pub cloned_task_ids: Vec<String>,
+    pub superseded_task_ids: Vec<String>,
+    pub waves_used: i64,
+    pub max_waves: i64,
+}
+
+/// defect 被准入规则否决。单独发事件而非并入上面那条：拒绝**不**改变 DAG，
+/// 前端只需要在 defect 面板上标一行，不该触发整图重取。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefectRejectedPayload {
+    pub mission_id: String,
+    pub defect_id: String,
+    pub target_task_id: String,
+    pub reason: String,
+}
+
 // ---- Scheduler ----
 
 pub struct Scheduler {
@@ -111,6 +138,23 @@ impl Scheduler {
             tracing::warn!(
                 "Scheduler: failed to detect main branch for mission {mission_id}: {e}; falling back to 'main'"
             );
+        }
+
+        // 探查缓存（迁移 045）：把"该敲哪条命令构建/测试"这个全 mission 共享的
+        // 事实一次性写进缓存，而不是让每个 agent 各自试一遍。纯文件存在性判断，
+        // 不执行任何命令，不会拖慢启动。
+        {
+            let config = app
+                .state::<crate::commands::ConfigManager>()
+                .get_config_snapshot();
+            if config.enable_exploration_cache {
+                let db = app.state::<Database>();
+                crate::agent::exploration_cache::seed_env_facts(
+                    db.inner(),
+                    mission_id,
+                    &repo_path,
+                );
+            }
         }
 
         let mid = mission_id.to_string();
@@ -195,55 +239,74 @@ impl Scheduler {
         tracing::info!("Scheduler: loop ended for mission {mission_id}");
     }
 
+    /// 一个 tick。**决策与状态推进全在 [`tick::run_mission_tick`] 里**，这里只做
+    /// 两件 `AppHandle` 才能做的事：把 tick 需要的派发能力递进去，把 tick 交回来的
+    /// 副作用（发事件、停 agent 进程、起 merge）执行掉。
+    ///
+    /// 这样切是为了让那段顺序能被测到——见 [`tick`] 的模块文档。
     fn poll_and_dispatch(
         mission_id: &str,
         repo_path: &PathBuf,
         app: &tauri::AppHandle,
     ) -> Result<bool> {
         let db = app.state::<Database>();
-        let config_mgr = app.state::<ConfigManager>();
-        let config = config_mgr.get_config_snapshot();
-        let max_concurrent = config.max_concurrent_agents as i64;
+        let config = app.state::<ConfigManager>().get_config_snapshot();
 
-        // FM-15 Phase 2 (FR-13): 槽位按 mission 维度独立计算，多个 mission 不再共享配额。
-        let running_count =
-            db.with_conn(|conn| queries::count_running_agents_for_mission(conn, mission_id))?;
-
-        let slots = max_concurrent - running_count;
-        if slots <= 0 {
-            // Still check terminal in case all running agents just finished.
-            return Self::check_and_handle_terminal(mission_id, repo_path, app);
-        }
-
-        let ready_tasks =
-            db.with_conn(|conn| queries::get_ready_tasks_for_mission(conn, mission_id, slots))?;
-
-        for task in &ready_tasks {
-            if let Err(e) = Self::dispatch_task(
-                mission_id,
-                &task.id,
-                &task.title,
-                &task.description,
-                &task.kind,
-                task.merge_parents_json.as_deref(),
-                repo_path,
-                app,
-            ) {
-                tracing::error!("Failed to dispatch task {}: {e}", task.id);
-            }
-        }
-
-        Self::check_and_handle_terminal(mission_id, repo_path, app)
+        let cfg = tick::TickConfig {
+            // FM-15 Phase 2 (FR-13): 槽位按 mission 维度独立计算，多个 mission 不再共享配额。
+            max_concurrent_agents: config.max_concurrent_agents as i64,
+            enable_rework_loop: config.enable_rework_loop,
+            max_total_rework_waves: config.max_total_rework_waves as i64,
+            max_iterations_per_task: config.max_iterations_per_task as i64,
+        };
+        let dispatcher = SchedulerDispatcher {
+            mission_id,
+            repo_path,
+            app,
+        };
+        let outcome = tick::run_mission_tick(db.inner(), mission_id, cfg, &dispatcher)?;
+        Self::apply_tick_effects(mission_id, repo_path, app, &outcome, cfg);
+        Ok(outcome.terminal.is_some())
     }
 
-    fn check_and_handle_terminal(
+    /// 把 [`tick::TickOutcome`] 里攒下的副作用执行掉。顺序有讲究：
+    /// 先停进程再发事件，前端拿到 `task-superseded` 时对应的 agent 已经真的停了。
+    fn apply_tick_effects(
         mission_id: &str,
         repo_path: &PathBuf,
         app: &tauri::AppHandle,
-    ) -> Result<bool> {
+        outcome: &tick::TickOutcome,
+        cfg: tick::TickConfig,
+    ) {
         let db = app.state::<Database>();
-        let terminal = db.with_conn(|conn| queries::check_mission_terminal(conn, mission_id))?;
-        if let Some(new_status) = terminal.as_deref() {
+
+        // 被 supersede 时还在跑的 agent：DB 里已经落 cancelled，这里停进程。
+        // 顺序不能反——先停进程的话 agent 收尾会调 fail_task 写回旧节点。
+        let registry = app.state::<AgentRegistry>();
+        for old_task_id in &outcome.cancelled_running {
+            if let Ok(Some(agent_id)) =
+                db.with_conn(|conn| queries::get_agent_id_for_task(conn, old_task_id))
+            {
+                registry.cancel(&agent_id);
+                let _ = db.with_conn(|conn| {
+                    conn.execute(
+                        "UPDATE agents SET status = 'cancelled', updated_at = datetime('now')
+                         WHERE id = ?1 AND status IN ('idle', 'running')",
+                        rusqlite::params![agent_id],
+                    )?;
+                    Ok(())
+                });
+            }
+        }
+
+        for (defect, reason) in &outcome.rejections {
+            Self::emit_defect_rejected(app, mission_id, defect, reason);
+        }
+        for (defect, wave) in &outcome.expansions {
+            Self::emit_rework_events(app, mission_id, defect, wave, cfg.max_total_rework_waves);
+        }
+
+        if let Some(new_status) = outcome.terminal.as_deref() {
             let action = Self::run_terminal_delivery_side_effects(&db, mission_id, new_status);
             if action.spawn_merge {
                 // FM-15 FR-08.2 (3): merge 路径含 async LLM 解冲突，必须在 tokio task 里跑。
@@ -264,7 +327,120 @@ impl Scheduler {
                 },
             );
         }
-        Ok(terminal.is_some())
+    }
+}
+
+/// [`tick::TaskDispatcher`] 的生产实现：起 worktree + 拉 agent 进程。
+struct SchedulerDispatcher<'a> {
+    mission_id: &'a str,
+    repo_path: &'a PathBuf,
+    app: &'a tauri::AppHandle,
+}
+
+impl tick::TaskDispatcher for SchedulerDispatcher<'_> {
+    fn dispatch(&self, task: &queries::ReadyTask) -> Result<()> {
+        Scheduler::dispatch_task(
+            self.mission_id,
+            &task.id,
+            &task.title,
+            &task.description,
+            &task.kind,
+            task.merge_parents_json.as_deref(),
+            self.repo_path,
+            self.app,
+        )
+    }
+}
+
+impl Scheduler {
+    fn emit_defect_rejected(
+        app: &tauri::AppHandle,
+        mission_id: &str,
+        defect: &queries::DefectReport,
+        reason: &str,
+    ) {
+        tracing::info!(
+            mission_id = %mission_id,
+            defect_id = %defect.id,
+            target = %defect.target_task_id,
+            reason = %reason,
+            "defect rejected"
+        );
+        let _ = app.emit(
+            "defect-rejected",
+            DefectRejectedPayload {
+                mission_id: mission_id.to_string(),
+                defect_id: defect.id.clone(),
+                target_task_id: defect.target_task_id.clone(),
+                reason: reason.to_string(),
+            },
+        );
+    }
+
+    fn emit_rework_events(
+        app: &tauri::AppHandle,
+        mission_id: &str,
+        defect: &queries::DefectReport,
+        outcome: &rework::ReworkWaveOutcome,
+        max_waves: i64,
+    ) {
+        tracing::info!(
+            mission_id = %mission_id,
+            defect_id = %defect.id,
+            wave_id = %outcome.wave_id,
+            cloned = outcome.cloned.len(),
+            waves_used = outcome.waves_used,
+            "rework wave expanded"
+        );
+
+        let _ = app.emit(
+            "rework-wave-spawned",
+            ReworkWaveSpawnedPayload {
+                mission_id: mission_id.to_string(),
+                wave_id: outcome.wave_id.clone(),
+                defect_id: defect.id.clone(),
+                root_clone_id: outcome.root_clone_id.clone(),
+                cloned_task_ids: outcome.cloned.iter().map(|(_, n)| n.clone()).collect(),
+                superseded_task_ids: outcome.superseded.clone(),
+                waves_used: outcome.waves_used,
+                max_waves,
+            },
+        );
+
+        // 旧节点置灰 + 新节点入图：都走既有的 task-status-changed 通道，
+        // 前端不需要为返工单独写一条增量更新路径。
+        for old_id in &outcome.superseded {
+            let _ = app.emit(
+                "task-superseded",
+                TaskStatusChangedPayload {
+                    task_id: old_id.clone(),
+                    from: "active".to_string(),
+                    to: "superseded".to_string(),
+                },
+            );
+        }
+        for promoted_id in &outcome.promoted {
+            let _ = app.emit(
+                "task-status-changed",
+                TaskStatusChangedPayload {
+                    task_id: promoted_id.clone(),
+                    from: "pending".to_string(),
+                    to: "ready".to_string(),
+                },
+            );
+        }
+        // 退回 pending 的下游同样要发：它在前端已经是"可派发"的样子，不发的话
+        // 用户会看到一个永远不动的 ready 节点。
+        for demoted_id in &outcome.demoted {
+            let _ = app.emit(
+                "task-status-changed",
+                TaskStatusChangedPayload {
+                    task_id: demoted_id.clone(),
+                    from: "ready".to_string(),
+                    to: "pending".to_string(),
+                },
+            );
+        }
     }
 
     fn run_terminal_delivery_side_effects(
@@ -299,6 +475,9 @@ impl Scheduler {
     /// 每次 merge 走 L1 → L2 → Fallback 三层策略，并把记录写入 `merge_records`。
     /// FM-15 FR-08.2 (3): 当 mission.merge_strategy = `llm_resolve` 时，对 FallbackTheirs 文件
     /// 调用 LLM 解冲突，落一个 follow-up commit；LLM 失败的文件保留 theirs 兜底。
+    ///
+    /// 返工闭环（迁移 044）：冲突发生时自动开 defect 归责上游。归因规则见
+    /// [`attribute_merge_conflicts`](Self::attribute_merge_conflicts)。
     async fn merge_completed_mission(
         mission_id: String,
         repo_path: PathBuf,
@@ -382,6 +561,10 @@ impl Scheduler {
         let mut all_auto_resolved: Vec<String> = Vec::new();
         let mut all_llm_resolved: Vec<String> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
+        // 返工归因（迁移 044）：本轮所有冲突路径 + 硬失败分支，merge 全部走完后
+        // 统一开 defect。逐条开会在 LLM 解冲突之前就下结论——解成功的不该记账。
+        let mut conflicts_to_attribute: Vec<String> = Vec::new();
+        let mut failed_merge_tasks: Vec<String> = Vec::new();
 
         for (task_id, agent_id, _completed_at) in &frontier {
             let branch_name = format!("agent/{agent_id}");
@@ -434,6 +617,9 @@ impl Scheduler {
                             final_strategy,
                         );
                         all_auto_resolved.extend(conflicted_paths.clone());
+                        // 冲突自动解掉不等于解对了——'theirs' 兜底会静默丢掉一方的
+                        // 改动。归责到先落地该文件的任务，让它带着冲突证据重跑。
+                        conflicts_to_attribute.extend(conflicted_paths.clone());
                     }
                     total_merged += 1;
 
@@ -567,6 +753,7 @@ impl Scheduler {
                 Ok(Err(e)) => {
                     tracing::error!("Failed to merge {branch_name}: {e}");
                     errors.push(branch_name.clone());
+                    failed_merge_tasks.push(task_id.clone());
                     let _ = app.emit(
                         "mission-merge-progress",
                         MissionMergeProgressPayload {
@@ -579,9 +766,20 @@ impl Scheduler {
                 Err(e) => {
                     tracing::error!("merge spawn_blocking panicked for {branch_name}: {e}");
                     errors.push(branch_name.clone());
+                    failed_merge_tasks.push(task_id.clone());
                 }
             }
         }
+
+        // 返工归因（迁移 044）：LLM 真正解掉的文件不算欠账——它们的语义已被修正。
+        conflicts_to_attribute.retain(|p| !all_llm_resolved.contains(p));
+        Self::attribute_merge_conflicts(
+            mission_id,
+            &frontier,
+            &conflicts_to_attribute,
+            &failed_merge_tasks,
+            app,
+        );
 
         tracing::info!(
             "Mission {mission_id} frontier merge complete: {total_merged} merged, {} errors, {} auto-resolved, {} llm-resolved",
@@ -618,6 +816,176 @@ impl Scheduler {
             )
             .await;
         }
+    }
+
+    /// 把 merge 冲突 / merge 硬失败归责到具体任务，开 defect 让它返工。
+    ///
+    /// 归因规则（不明确就投诉不到人，defect 也就没有意义）：
+    ///
+    /// - **冲突文件 `f`**：归给 `actual_files_modified` 含 `f` 的 frontier 任务中
+    ///   `completed_at` **较早**者。先落地方是基线，后来者应当在它之上改——
+    ///   反过来归责晚到者会让先写的人反复被拖回来重做。
+    ///   一个 target 的多个冲突文件聚成一条 defect。
+    /// - **无法归因**（没有任务声明改过这个文件，通常是 `actual_files_modified`
+    ///   没落上）：归给最晚完成的 frontier 任务，`severity='major'` 而非
+    ///   `blocking`——证据弱，不该独占一整个 wave 预算。
+    /// - **merge 硬失败**：直接归给那个分支自己的任务，`blocking`。
+    ///
+    /// 全程 best-effort：任何一步失败只记日志。归因失败不能影响 merge 结果本身。
+    fn attribute_merge_conflicts(
+        mission_id: &str,
+        frontier: &[(String, String, String)],
+        conflicted_paths: &[String],
+        failed_merge_tasks: &[String],
+        app: &tauri::AppHandle,
+    ) {
+        if conflicted_paths.is_empty() && failed_merge_tasks.is_empty() {
+            return;
+        }
+
+        let config = app.state::<ConfigManager>().get_config_snapshot();
+        if !config.enable_rework_loop {
+            return;
+        }
+
+        let db = app.state::<Database>();
+
+        // frontier 已按 completed_at ASC 排序（见 get_frontier_completed_tasks），
+        // 所以第一个匹配到的就是"较早者"，最后一个就是"最晚者"。
+        let owners: Vec<(String, Vec<String>)> = frontier
+            .iter()
+            .map(|(task_id, _, _)| {
+                let files = db
+                    .with_conn(|conn| queries::get_task_modified_files(conn, task_id))
+                    .unwrap_or_default();
+                (task_id.clone(), files)
+            })
+            .collect();
+
+        let grouped =
+            Self::group_conflict_attributions(&owners, conflicted_paths, failed_merge_tasks);
+
+        for (target_task_id, (severity, paths)) in grouped {
+            let hard_failure = failed_merge_tasks.contains(&target_task_id);
+            let (source, description, evidence) = if hard_failure {
+                (
+                    "verify_failure",
+                    "This task's branch could not be merged into the mission's main branch."
+                        .to_string(),
+                    format!(
+                        "git merge of the branch for task {target_task_id} failed outright. \
+                         Rebase onto the current main branch and resolve the divergence."
+                    ),
+                )
+            } else {
+                (
+                    "merge_conflict",
+                    format!(
+                        "Merging this task's branch produced conflicts in {} file(s): {}. \
+                         Conflicts were auto-resolved by the merge strategy, which may have \
+                         silently discarded one side's changes.",
+                        paths.len(),
+                        paths.join(", ")
+                    ),
+                    format!(
+                        "Conflicting paths: {}. Another frontier task had already established \
+                         these files. Rework should build on the existing content rather than \
+                         replacing it.",
+                        paths.join(", ")
+                    ),
+                )
+            };
+
+            let existing = db.with_conn(|conn| {
+                queries::find_duplicate_open_defect(conn, &target_task_id, None, &description)
+            });
+            if matches!(existing, Ok(Some(_))) {
+                continue;
+            }
+
+            let defect_id = format!("dfct-{}", Uuid::new_v4());
+            let insert = db.with_conn(|conn| {
+                queries::insert_defect_report(
+                    conn,
+                    &queries::NewDefectReport {
+                        id: &defect_id,
+                        mission_id,
+                        target_task_id: &target_task_id,
+                        reporter_task_id: None,
+                        source,
+                        severity,
+                        artifact_ref: None,
+                        evidence: &evidence,
+                        description: &description,
+                    },
+                )
+            });
+
+            match insert {
+                Ok(()) => {
+                    tracing::info!(
+                        "Merge attribution: filed {source} defect {defect_id} against task \
+                         {target_task_id} ({severity})"
+                    );
+                    let _ = app.emit(
+                        "defect-reported",
+                        serde_json::json!({
+                            "missionId": mission_id,
+                            "defectId": defect_id,
+                            "targetTaskId": target_task_id,
+                            "reporterTaskId": serde_json::Value::Null,
+                            "source": source,
+                            "severity": severity,
+                        }),
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "Merge attribution: failed to file defect against {target_task_id}: {e}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// [`attribute_merge_conflicts`](Self::attribute_merge_conflicts) 的纯逻辑部分：
+    /// 把冲突路径与失败分支归并成 `target -> (severity, paths)`。
+    ///
+    /// `owners` 必须按 `completed_at` 升序——归因规则依赖"第一个匹配 = 较早者"。
+    fn group_conflict_attributions(
+        owners: &[(String, Vec<String>)],
+        conflicted_paths: &[String],
+        failed_merge_tasks: &[String],
+    ) -> std::collections::BTreeMap<String, (&'static str, Vec<String>)> {
+        let mut grouped: std::collections::BTreeMap<String, (&'static str, Vec<String>)> =
+            std::collections::BTreeMap::new();
+
+        for path in conflicted_paths {
+            let (target, severity) = match owners.iter().find(|(_, files)| files.contains(path)) {
+                Some((task_id, _)) => (task_id.clone(), "blocking"),
+                // 归不到人时落在最晚完成者身上，但降级为 major——证据只有
+                // "有个文件冲突了"，不值得独占一整个 wave 预算。
+                None => match owners.last() {
+                    Some((task_id, _)) => (task_id.clone(), "major"),
+                    None => continue,
+                },
+            };
+            let entry = grouped.entry(target).or_insert((severity, Vec::new()));
+            // blocking 覆盖 major：同一 target 只要有一条证据确凿就按 blocking 算。
+            if severity == "blocking" {
+                entry.0 = "blocking";
+            }
+            entry.1.push(path.clone());
+        }
+
+        for task_id in failed_merge_tasks {
+            let entry = grouped
+                .entry(task_id.clone())
+                .or_insert(("blocking", Vec::new()));
+            entry.0 = "blocking";
+        }
+
+        grouped
     }
 
     /// FM-15 v2.2 P4-S4: 聚合 deliverables 并广播 mission-delivered 事件。
@@ -1050,6 +1418,37 @@ impl Scheduler {
                     }
                 }
 
+                // 落 actual_files_modified：merge 冲突归因要靠它判断"谁先动了这个
+                // 文件"，返工 prompt 也要靠它告诉新一代上一轮碰过哪里。
+                // 拿不到 diff 不是错误（分支可能已被清理），跳过即可。
+                match wt_manager.get_structured_diff(&aid) {
+                    Ok(files) => {
+                        let paths: Vec<String> = files.into_iter().map(|f| f.path).collect();
+                        let _ = db.with_conn(|conn| {
+                            queries::save_task_modified_files(conn, &tid, &paths)
+                        });
+                    }
+                    Err(e) => {
+                        tracing::debug!("Cannot capture modified files for task {tid}: {e}");
+                    }
+                }
+
+                // 评分门禁（返工闭环的另一半）。
+                //
+                // 老顺序是"先放行下游、再后台打分"：等 evaluator 判定不合格开出
+                // defect 时，下游往往已经跑起来了。它们的状态是 `running`，
+                // cascade 会把它们连同产出一起作废重跑——白烧一整轮 token。
+                //
+                // 签了 quality threshold 且开着返工时改成"先打分、再放行"：defect
+                // 在下游还是 `pending` 时就落库，cascade 只需重连依赖边，
+                // 一个下游节点都不用重跑。
+                if Self::evaluator_gate_applies(&tid, &app_clone) {
+                    Self::run_evaluator_gate(&aid, &repo_path_owned, &app_clone).await;
+                } else {
+                    // FM-11: Trigger Evaluator Agent (runs in background, doesn't block)
+                    Self::spawn_evaluator(&aid, &repo_path_owned, &app_clone);
+                }
+
                 if let Ok(promoted) = db.with_conn(|conn| queries::advance_dependencies(conn, &tid))
                 {
                     for promoted_id in promoted {
@@ -1063,9 +1462,6 @@ impl Scheduler {
                         );
                     }
                 }
-
-                // FM-11: Trigger Evaluator Agent (runs in background, doesn't block)
-                Self::spawn_evaluator(&aid, &repo_path_owned, &app_clone);
             }
 
             // Terminal detection + merge is handled exclusively by poll_and_dispatch
@@ -1290,6 +1686,19 @@ impl Scheduler {
     /// Evaluators don't count against max_concurrent_agents (NFR).
     /// Timeout: 30s (BT-05). Duplicate prevention: BT-07.
     fn spawn_evaluator(agent_id: &str, repo_path: &PathBuf, app: &tauri::AppHandle) {
+        let aid = agent_id.to_string();
+        let rp = repo_path.clone();
+        let app_clone = app.clone();
+        tokio::spawn(async move {
+            Self::run_evaluator(&aid, &rp, &app_clone).await;
+        });
+    }
+
+    /// [`spawn_evaluator`](Self::spawn_evaluator) 的可 await 版本。
+    ///
+    /// 拆出来是给评分门禁用的——门禁必须等分数落库才能放行下游，
+    /// 而 `spawn_evaluator` 的 `tokio::spawn` 把完成信号丢掉了。
+    async fn run_evaluator(agent_id: &str, repo_path: &PathBuf, app: &tauri::AppHandle) {
         let (provider, model) = match build_provider(app) {
             Ok(pm) => pm,
             Err(e) => {
@@ -1308,10 +1717,6 @@ impl Scheduler {
                 }
             };
 
-        let aid = agent_id.to_string();
-        let rp = repo_path.clone();
-        let app_clone = app.clone();
-
         // 从 config 读 evaluator timeout，默认 600s。
         // 老版本写死 30s，对 reasoning model + 大 diff 输入根本不够（dd68c400 案例）。
         let timeout_secs = app
@@ -1319,28 +1724,127 @@ impl Scheduler {
             .get_config_snapshot()
             .evaluator_timeout_seconds;
 
-        tokio::spawn(async move {
-            let evaluator = EvaluatorAgent::new(provider, model, app_clone);
-            let result = tokio::time::timeout(
-                tokio::time::Duration::from_secs(timeout_secs),
-                evaluator.evaluate(&aid, &mission_id, &rp),
-            )
-            .await;
+        let evaluator = EvaluatorAgent::new(provider, model, app.clone());
+        let result = tokio::time::timeout(
+            tokio::time::Duration::from_secs(timeout_secs),
+            evaluator.evaluate(agent_id, &mission_id, repo_path),
+        )
+        .await;
 
-            match result {
-                Ok(Ok(())) => {
-                    tracing::info!("Evaluator: finished for agent {aid}");
-                }
-                Ok(Err(e)) => {
-                    tracing::error!("Evaluator: failed for agent {aid}: {e}");
-                }
-                Err(_) => {
-                    tracing::warn!(
-                        "Evaluator: timed out after {timeout_secs}s for agent {aid} (BT-05)"
-                    );
-                }
+        match result {
+            Ok(Ok(())) => {
+                tracing::info!("Evaluator: finished for agent {agent_id}");
             }
+            Ok(Err(e)) => {
+                tracing::error!("Evaluator: failed for agent {agent_id}: {e}");
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "Evaluator: timed out after {timeout_secs}s for agent {agent_id} (BT-05)"
+                );
+            }
+        }
+    }
+
+    /// 这个任务的下游是否要等 evaluator 打完分再放行。
+    ///
+    /// 三个条件缺一不可：mission 签了 quality threshold（否则根本没有"不合格"
+    /// 这回事）、返工闭环开着、evaluator 自动触发开着。任何一条不满足就退回
+    /// "先放行、后台打分"的老路径——门禁只在它真能省下重跑时才值得付那点延迟。
+    fn evaluator_gate_applies(task_id: &str, app: &tauri::AppHandle) -> bool {
+        let config = app.state::<ConfigManager>().get_config_snapshot();
+        if !(config.enable_rework_loop && config.rework_auto_trigger_evaluator) {
+            return false;
+        }
+        Self::mission_has_quality_contract(app.state::<Database>().inner(), task_id)
+    }
+
+    /// 门禁三条件里唯一需要查库的那条：这个任务的 mission 签了 quality threshold 吗。
+    ///
+    /// 从 [`evaluator_gate_applies`](Self::evaluator_gate_applies) 里拆出来是为了能
+    /// 直接测——另外两条是配置开关，读一次快照就完了，真正会出错的是"任务→mission
+    /// →合同"这一串查找：任务不存在、mission 没合同、合同还没签，三种情况都必须
+    /// 退回不设门禁，而不是把下游卡住等一个永远不会来的分数。
+    fn mission_has_quality_contract(db: &Database, task_id: &str) -> bool {
+        db.with_conn(|conn| {
+            let Some(mission_id) = queries::get_mission_id_for_task(conn, task_id)? else {
+                return Ok(false);
+            };
+            Ok(queries::get_contract_quality_threshold(conn, &mission_id)?.is_some())
+        })
+        .unwrap_or(false)
+    }
+
+    /// 阻塞式跑一遍 evaluator，外层再套一道硬超时。
+    ///
+    /// [`run_evaluator`](Self::run_evaluator) 内部已经给 `evaluate` 套了超时，
+    /// 这层是防它之外的环节（provider 构造、DB、事件 emit）意外挂住。
+    /// **超时必须无条件返回**——评分挂掉最多是漏一次返工，卡死 mission 是灾难。
+    async fn run_evaluator_gate(agent_id: &str, repo_path: &PathBuf, app: &tauri::AppHandle) {
+        let inner_secs = app
+            .state::<ConfigManager>()
+            .get_config_snapshot()
+            .evaluator_timeout_seconds;
+        // 比内层多给 60s 收尾余量：正常情况下永远是内层先超时。
+        let gate_secs = inner_secs.saturating_add(60);
+
+        let db = app.state::<Database>();
+        if Self::gate_scoring_with_timeout(
+            db.inner(),
+            agent_id,
+            gate_secs,
+            Self::run_evaluator(agent_id, repo_path, app),
+        )
+        .await
+        {
+            tracing::warn!(
+                "Evaluator gate: hard timeout after {gate_secs}s for agent {agent_id}; \
+                 releasing downstream unconditionally"
+            );
+        }
+    }
+
+    /// 门禁的超时骨架：跑 `scoring`，超时就无条件放行，并留一条 `system_hint`
+    /// 说明这次放行没有分数背书。返回是否超时。
+    ///
+    /// 只要 `&Database` 而不是 `&AppHandle`，是为了这条分支能被真的测到——
+    /// "评分挂住把整个 mission 拖死"是返工闭环里最贵的失败模式（用户看到的是
+    /// 一个永远停在 99% 的 mission，没有任何报错），却也最难在真机上复现。
+    /// 拿不到测试覆盖的兜底逻辑等于没有兜底。
+    async fn gate_scoring_with_timeout<F>(
+        db: &Database,
+        agent_id: &str,
+        gate_secs: u64,
+        scoring: F,
+    ) -> bool
+    where
+        F: std::future::Future<Output = ()>,
+    {
+        if tokio::time::timeout(tokio::time::Duration::from_secs(gate_secs), scoring)
+            .await
+            .is_ok()
+        {
+            return false;
+        }
+
+        let _ = db.with_conn(|conn| {
+            queries::insert_event_with_meta(
+                conn,
+                &format!("evt-{}", uuid::Uuid::new_v4()),
+                agent_id,
+                0,
+                "system_hint",
+                "Quality gate timed out; downstream tasks were released without an evaluator score.",
+                Some(
+                    &serde_json::json!({
+                        "kind": "evaluator_gate_timeout",
+                        "timeoutSeconds": gate_secs,
+                    })
+                    .to_string(),
+                ),
+            )
         });
+        true
     }
 }
 
@@ -1400,5 +1904,237 @@ mod tests {
         let snapshot: MissionDeliverySnapshot =
             serde_json::from_str(&row.snapshot_json).expect("snapshot parses");
         assert_eq!(snapshot.status, DeliveryStatus::CompletedWithWarnings);
+    }
+
+    // ---- 返工归因（迁移 044）----
+
+    fn owner(task_id: &str, files: &[&str]) -> (String, Vec<String>) {
+        (
+            task_id.to_string(),
+            files.iter().map(|f| f.to_string()).collect(),
+        )
+    }
+
+    fn paths(list: &[&str]) -> Vec<String> {
+        list.iter().map(|p| p.to_string()).collect()
+    }
+
+    #[test]
+    fn conflict_is_attributed_to_the_earliest_task_that_touched_the_file() {
+        // owners 按 completed_at 升序：A 先落地 lib.rs，B 后来也改了它。
+        // 规则要求归给 A——先落地方是基线，后来者才该在它之上重做。
+        let owners = vec![
+            owner("A", &["src/lib.rs", "src/util.rs"]),
+            owner("B", &["src/lib.rs"]),
+        ];
+
+        let grouped =
+            Scheduler::group_conflict_attributions(&owners, &paths(&["src/lib.rs"]), &[]);
+
+        assert_eq!(grouped.len(), 1);
+        let (severity, files) = grouped.get("A").expect("attributed to earliest writer");
+        assert_eq!(*severity, "blocking");
+        assert_eq!(files, &paths(&["src/lib.rs"]));
+    }
+
+    #[test]
+    fn unattributable_conflict_falls_back_to_latest_task_as_major() {
+        // 没人声明改过 mystery.rs（actual_files_modified 没落上是常态），
+        // 归给最晚完成者兜底，但降级 major——证据不足以独占一个 wave。
+        let owners = vec![owner("A", &["src/a.rs"]), owner("B", &["src/b.rs"])];
+
+        let grouped =
+            Scheduler::group_conflict_attributions(&owners, &paths(&["src/mystery.rs"]), &[]);
+
+        let (severity, files) = grouped.get("B").expect("falls back to latest");
+        assert_eq!(*severity, "major");
+        assert_eq!(files, &paths(&["src/mystery.rs"]));
+    }
+
+    #[test]
+    fn multiple_conflicts_on_one_target_collapse_into_a_single_entry() {
+        // 一个 target 多个冲突文件只开一条 defect——否则一次 merge 就能
+        // 把 5 个 wave 预算烧光。
+        let owners = vec![owner("A", &["src/a.rs", "src/b.rs", "src/c.rs"])];
+
+        let grouped = Scheduler::group_conflict_attributions(
+            &owners,
+            &paths(&["src/a.rs", "src/b.rs", "src/c.rs"]),
+            &[],
+        );
+
+        assert_eq!(grouped.len(), 1);
+        assert_eq!(grouped["A"].1.len(), 3);
+    }
+
+    #[test]
+    fn blocking_evidence_upgrades_a_target_already_marked_major() {
+        // B 先因为无法归因的 mystery.rs 被记 major，随后 own.rs 确凿归到它头上。
+        // 最终必须是 blocking——只要有一条硬证据就按硬证据算。
+        let owners = vec![owner("A", &["src/a.rs"]), owner("B", &["src/own.rs"])];
+
+        let grouped = Scheduler::group_conflict_attributions(
+            &owners,
+            &paths(&["src/mystery.rs", "src/own.rs"]),
+            &[],
+        );
+
+        assert_eq!(grouped["B"].0, "blocking");
+        assert_eq!(grouped["B"].1.len(), 2);
+    }
+
+    #[test]
+    fn merge_hard_failure_is_always_blocking_on_its_own_task() {
+        let owners = vec![owner("A", &["src/a.rs"])];
+
+        let grouped =
+            Scheduler::group_conflict_attributions(&owners, &[], &["C".to_string()]);
+
+        assert_eq!(grouped["C"].0, "blocking");
+        assert!(grouped["C"].1.is_empty());
+    }
+
+    #[test]
+    fn no_conflicts_and_no_failures_produce_no_attributions() {
+        let owners = vec![owner("A", &["src/a.rs"])];
+        assert!(Scheduler::group_conflict_attributions(&owners, &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn empty_frontier_drops_unattributable_conflicts_instead_of_panicking() {
+        // owners 为空时 `last()` 是 None——必须跳过而不是 unwrap。
+        assert!(
+            Scheduler::group_conflict_attributions(&[], &paths(&["src/x.rs"]), &[]).is_empty()
+        );
+    }
+
+    // =================================================================
+    // AC-5：评分门禁
+    // =================================================================
+
+    /// mission + task + agent 一条龙。`agent_events` 有指向 `agents` 的外键，
+    /// 门禁超时要写 `system_hint`，少了 agent 行插入会静默失败（`with_conn`
+    /// 的错被 `let _ =` 吃掉），测试就会变成"什么都没断言"。
+    fn seed_gate_fixture(db: &Database, mission_id: &str, threshold: Option<f64>) {
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO missions (id, title, description, status)
+                 VALUES (?1, 'Gate Mission', 'Ship it', 'running')",
+                params![mission_id],
+            )?;
+            conn.execute(
+                "INSERT INTO tasks (id, mission_id, title, description, status)
+                 VALUES (?1, ?2, 'Gate Task', 'Do work', 'completed')",
+                params![format!("{mission_id}-task"), mission_id],
+            )?;
+            conn.execute(
+                "INSERT INTO agents (id, name, task_id, status)
+                 VALUES (?1, 'gate-agent', ?2, 'completed')",
+                params![format!("{mission_id}-agent"), format!("{mission_id}-task")],
+            )?;
+            if let Some(t) = threshold {
+                conn.execute(
+                    "INSERT INTO mission_contracts (id, mission_id, status, quality_threshold)
+                     VALUES (?1, ?2, 'signed', ?3)",
+                    params![format!("{mission_id}-contract"), mission_id, t],
+                )?;
+            }
+            Ok(())
+        })
+        .expect("seed gate fixture");
+    }
+
+    fn gate_timeout_hints(db: &Database, agent_id: &str) -> Vec<String> {
+        db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT COALESCE(meta, '') FROM agent_events
+                 WHERE agent_id = ?1 AND kind = 'system_hint' ORDER BY created_at",
+            )?;
+            let rows = stmt
+                .query_map(params![agent_id], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .expect("read hints")
+    }
+
+    /// AC-5 后半：评分挂住时门禁必须无条件放行，并留下痕迹。
+    ///
+    /// 这条比"打低分要开 defect"重要得多。漏一次返工只是少修一个 bug；门禁不放行
+    /// 则整个 mission 永远停在最后一个节点上，没有报错、没有超时提示，用户唯一
+    /// 能做的是杀进程。所以超时路径必须（a）真的返回（b）留下一条能解释"为什么
+    /// 这次合并没有评分"的 hint。
+    #[tokio::test]
+    async fn evaluator_gate_releases_downstream_when_scoring_hangs() {
+        let db = Database::open_in_memory().expect("open in-memory db");
+        seed_gate_fixture(&db, "m-hang", Some(7.0));
+
+        // 永不完成的评分 + 0 秒预算 = 立刻走超时分支。
+        let timed_out = Scheduler::gate_scoring_with_timeout(
+            &db,
+            "m-hang-agent",
+            0,
+            std::future::pending::<()>(),
+        )
+        .await;
+
+        assert!(timed_out, "a hung evaluator must not hold the gate");
+        let hints = gate_timeout_hints(&db, "m-hang-agent");
+        assert_eq!(hints.len(), 1, "timeout must leave exactly one hint");
+        assert!(
+            hints[0].contains("evaluator_gate_timeout"),
+            "hint must be machine-identifiable, got {}",
+            hints[0]
+        );
+    }
+
+    /// 正常路径不能留超时痕迹——否则 UI 上每个任务都挂一条"未评分"的警告，
+    /// 真的超时那次就淹没在噪声里了。
+    #[tokio::test]
+    async fn evaluator_gate_is_silent_when_scoring_finishes_in_time() {
+        let db = Database::open_in_memory().expect("open in-memory db");
+        seed_gate_fixture(&db, "m-ok", Some(7.0));
+
+        let timed_out =
+            Scheduler::gate_scoring_with_timeout(&db, "m-ok-agent", 60, async {}).await;
+
+        assert!(!timed_out);
+        assert!(gate_timeout_hints(&db, "m-ok-agent").is_empty());
+    }
+
+    /// AC-5 前半的可测部分：门禁只对签了 quality threshold 的 mission 生效。
+    ///
+    /// 三种"没有门禁"的情况都得退回后台打分，而不是卡住下游：任务不存在、
+    /// mission 没合同、合同没签。最后一种最容易写错——`get_contract_quality_threshold`
+    /// 带 `status = 'signed'` 过滤，草稿合同上的阈值不算数。
+    #[test]
+    fn gate_engages_only_for_missions_with_a_signed_quality_threshold() {
+        let db = Database::open_in_memory().expect("open in-memory db");
+
+        seed_gate_fixture(&db, "m-signed", Some(7.0));
+        assert!(Scheduler::mission_has_quality_contract(&db, "m-signed-task"));
+
+        seed_gate_fixture(&db, "m-nocontract", None);
+        assert!(!Scheduler::mission_has_quality_contract(
+            &db,
+            "m-nocontract-task"
+        ));
+
+        seed_gate_fixture(&db, "m-draft", None);
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO mission_contracts (id, mission_id, status, quality_threshold)
+                 VALUES ('c-draft', 'm-draft', 'drafting', 9.0)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            !Scheduler::mission_has_quality_contract(&db, "m-draft-task"),
+            "an unsigned contract must not arm the gate"
+        );
+
+        assert!(!Scheduler::mission_has_quality_contract(&db, "no-such-task"));
     }
 }

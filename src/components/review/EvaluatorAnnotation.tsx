@@ -1,4 +1,5 @@
 import { useState, useCallback } from "react";
+import { useTranslation } from "react-i18next";
 import type { AnnotationInfo } from "../../ipc";
 import { commands } from "../../ipc";
 import { AnnotationTag } from "./AnnotationTag";
@@ -7,9 +8,22 @@ import styles from "./EvaluatorAnnotation.module.css";
 interface EvaluatorAnnotationProps {
   annotation: AnnotationInfo;
   onStatusChange?: (id: string, newStatus: string) => void;
+  /**
+   * 返工闭环入口。给了才渲染按钮——ReviewView 拿不到 mission 图时（比如
+   * agent 没绑 task）不该出现一个点了会报错的按钮。
+   *
+   * 与 "Request revision" 的分工必须清楚：revision 只是把标注标成"待修"，
+   * 是给人看的账；rework 会真的克隆节点重跑，并级联重跑已经建在它上面的下游。
+   */
+  onRequestRework?: (annotation: AnnotationInfo) => void;
 }
 
-export function EvaluatorAnnotation({ annotation, onStatusChange }: EvaluatorAnnotationProps) {
+export function EvaluatorAnnotation({
+  annotation,
+  onStatusChange,
+  onRequestRework,
+}: EvaluatorAnnotationProps) {
+  const { t } = useTranslation("review");
   const [status, setStatus] = useState(annotation.status);
   const [showOriginal, setShowOriginal] = useState(false);
   const [dismissing, setDismissing] = useState(false);
@@ -80,7 +94,9 @@ export function EvaluatorAnnotation({ annotation, onStatusChange }: EvaluatorAnn
             className={styles.viewOriginal}
             onClick={() => setShowOriginal(!showOriginal)}
           >
-            {showOriginal ? "Hide Original" : "View Original"}
+            {showOriginal
+              ? t("annotation.hideOriginal")
+              : t("annotation.viewOriginal")}
           </button>
           {showOriginal && annotation.original_code && (
             <pre className={styles.codeBlock}>{annotation.original_code}</pre>
@@ -91,10 +107,19 @@ export function EvaluatorAnnotation({ annotation, onStatusChange }: EvaluatorAnn
       {status === "open" && (
         <div className={styles.actions}>
           <button className={styles.revisionBtn} onClick={handleRequestRevision}>
-            Request Revision
+            {t("annotation.requestRevision")}
           </button>
+          {onRequestRework && (
+            <button
+              className={styles.reworkBtn}
+              onClick={() => onRequestRework(annotation)}
+              title={t("annotation.reworkHint")}
+            >
+              {t("annotation.rework")}
+            </button>
+          )}
           <button className={styles.dismissBtn} onClick={handleDismiss}>
-            Dismiss
+            {t("annotation.dismiss")}
           </button>
         </div>
       )}

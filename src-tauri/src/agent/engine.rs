@@ -210,7 +210,12 @@ fn read_only_loop_allows_tool(name: &str, input: &serde_json::Value) -> bool {
 fn artifact_checkpoint_allows_tool(name: &str, input: &serde_json::Value) -> bool {
     if matches!(
         name,
-        "write_file" | "edit_file" | "notebook_edit" | "publish_artifact" | "task_complete"
+        "write_file"
+            | "edit_file"
+            | "notebook_edit"
+            | "publish_artifact"
+            | "report_upstream_defect"
+            | "task_complete"
     ) {
         return true;
     }
@@ -1619,6 +1624,12 @@ pub struct AgentEngine {
     /// 不持有 phase 调用的可变借用。
     hook_registry: Arc<crate::agent::hooks::HookRegistry>,
     custom_tool_handler: Option<Arc<dyn CustomToolHandler>>,
+    /// 探查缓存（迁移 045）的 per-agent 可见性范围。
+    ///
+    /// 用 `Mutex` 是因为 `dispatch_tool` 拿的是 `&self`——工具在一次 turn 内
+    /// 可能并发执行（见 `safe_flags` 分桶）。里面只有一个 `HashSet<String>`，
+    /// 临界区是纳秒级的插入/查询，不存在争用问题。
+    cache_scope: Arc<std::sync::Mutex<crate::agent::exploration_cache::AgentCacheScope>>,
 }
 
 impl AgentEngine {
@@ -1640,6 +1651,9 @@ impl AgentEngine {
             tool_summary_threshold_chars: TOOL_RESULT_BUDGET_CHARS,
             hook_registry: Arc::new(crate::agent::hooks::HookRegistry::new()),
             custom_tool_handler: None,
+            cache_scope: Arc::new(std::sync::Mutex::new(
+                crate::agent::exploration_cache::AgentCacheScope::new(),
+            )),
         }
     }
 
@@ -4550,6 +4564,12 @@ impl AgentEngine {
         if name == "publish_artifact" {
             return self.execute_publish_artifact(agent_id, input).await;
         }
+        // DAG 返工闭环 Phase 1: 下游 agent 上报上游缺陷（触发通道之一）。
+        if name == crate::tools::REPORT_UPSTREAM_DEFECT_TOOL {
+            return self
+                .execute_report_upstream_defect(agent_id, step, input)
+                .await;
+        }
         // Single-Agent Uplift Phase 1.2: todo_write 需要 DB（持久化到 agent_todos）+ emit
         // todo_update 事件让前端 TodoListPanel 实时刷新。所以特例化在 dispatch 层处理，
         // 与 publish_artifact 同模式，不污染 ToolExecutor 的 sandbox 边界。
@@ -4603,9 +4623,17 @@ impl AgentEngine {
             }
         }
 
+        // 探查缓存（迁移 045）：只读探查工具先查 mission 级共享缓存。
+        // 命中就不必再跑一遍——并行 agent 对同一片基线代码的重复摸索是
+        // postmortem §6.4 记录的主要 token 浪费来源。
+        if let Some(hit) = self.try_exploration_cache(agent_id, name, input) {
+            return hit;
+        }
+
         // shell_exec 走带 stream 的入口，把 stdout/stderr emit 给前端 Workspace。
         // 其它工具透传到普通 execute，行为不变。
-        self.tool_executor
+        let output = self
+            .tool_executor
             .execute_with_stream_context(
                 name,
                 input,
@@ -4618,7 +4646,283 @@ impl AgentEngine {
                     tool_name: name.to_string(),
                 }),
             )
-            .await
+            .await;
+
+        self.record_exploration_cache(agent_id, step, name, input, &output);
+        output
+    }
+
+    /// 探查缓存（迁移 045）：查询 mission 级共享缓存，命中时短路返回。
+    ///
+    /// 只读探查工具的结果被记忆化：并行 agent 对同一片基线代码重复摸索是
+    /// postmortem §6.4 里 tester#1/#2/#3 依次撞同一个坑的主因，缓存能让第二个
+    /// agent 看到第一个已经踩过的坑和它的结论，直接绕开而非从零重学。
+    ///
+    /// **正确性三道门槛**：
+    ///   1. 只有只读探查工具（`list_files` / `glob` / `grep` / `read_file`）才缓存。
+    ///      写工具或 `shell_exec` 依赖 worktree 状态，跨 agent 复用必然错。
+    ///   2. 本 agent 写过的路径进入其 `cache_scope` skip-list，之后读这些路径
+    ///      绕过缓存——否则 A 改了 `foo.rs` 再读，会拿到 B 之前缓存的旧内容。
+    ///   3. `read_file` 额外比对 `mtime:size`；不符视为 miss（有人改过了）。
+    ///
+    /// **宁可 miss 也不能返回过期内容**——一次错误命中的排查成本远高于重跑一遍 grep。
+    fn try_exploration_cache(
+        &self,
+        agent_id: &str,
+        name: &str,
+        input: &serde_json::Value,
+    ) -> Option<crate::tools::ToolOutput> {
+        use crate::agent::exploration_cache::*;
+        use crate::tools::ToolOutput;
+
+        let config = self
+            .app_handle
+            .state::<crate::commands::ConfigManager>()
+            .get_config_snapshot();
+        if !config.enable_exploration_cache {
+            return None;
+        }
+        if !is_memoizable_tool(name) {
+            return None;
+        }
+
+        // 门槛 2：该 agent 写脏的路径不走缓存。
+        let scope = self.cache_scope.lock().ok()?;
+        if scope.should_bypass(input) {
+            return None;
+        }
+        drop(scope);
+
+        // 本 agent 已经读过的文件放行给 executor：它会返回一个极小的
+        // `file_unchanged_since_last_read` stub，比命中缓存返回整份内容更省。
+        // 缓存要解决的是**跨 agent** 的重复摸索，不是同一 agent 的重读。
+        if name == "read_file" {
+            if let Some(path) = extract_target_path(input) {
+                if self.tool_executor.has_seen_path_for_cache(&path) {
+                    return None;
+                }
+            }
+        }
+
+        let db = self.app_handle.state::<crate::db::Database>();
+        let mission_id: String = db
+            .with_conn(|conn| crate::db::queries::get_mission_id_for_agent(conn, agent_id))
+            .ok()??;
+
+        let base_commit = db
+            .with_conn(|conn| crate::db::queries::get_agent_commit_hashes(conn, agent_id))
+            .ok()?
+            .base_commit_hash?;
+
+        let key = tool_memo_key(name, input);
+        let entry = db
+            .with_conn(|conn| {
+                crate::db::queries::lookup_exploration_cache(
+                    conn,
+                    &mission_id,
+                    KIND_TOOL_MEMO,
+                    &key,
+                    &base_commit,
+                )
+            })
+            .ok()??;
+
+        // 门槛 3：`read_file` 额外比对 mtime+size（文件可能被某个 agent 在 worktree 改过）。
+        if name == "read_file" {
+            let path_str = extract_target_path(input)?;
+            let abs_path = self.tool_executor.resolve_path_for_cache(&path_str)?;
+            let current_stamp = file_freshness_stamp(&abs_path)?;
+            if current_stamp != entry.digest {
+                // mtime 或 size 不符 → 文件已被改过，缓存内容过期。
+                return None;
+            }
+            // 缓存短路不能跳过 read_paths 登记，否则后续 edit_file 会误判"没读过"。
+            self.tool_executor.note_cached_read(&path_str);
+        }
+
+        // 真正命中：记账 + 返回带标记的缓存内容。
+        let hit_text = hit_marker(entry.producer_task_id.as_deref());
+        let bytes_saved = entry.payload.len() as i64;
+        let _ = db.with_conn(|conn| {
+            crate::db::queries::record_exploration_cache_hit(conn, &entry.id, bytes_saved)
+        });
+
+        Some(ToolOutput {
+            content: format!("{}{}", hit_text, entry.payload),
+            is_error: false,
+            meta: Some(serde_json::json!({
+                "exploration_cache_hit": true,
+                "producer_task_id": entry.producer_task_id,
+            })),
+        })
+    }
+
+    /// 探查缓存（迁移 045）：记录本次工具调用的结果（若符合缓存条件）。
+    ///
+    /// 三种条目：
+    ///   - `tool_memo`（只读探查工具成功时）：key = 工具名 + 输入哈希，payload = 输出，
+    ///     失效靠 `base_commit` 变化。
+    ///   - `pitfall`（`shell_exec` 非零退出时）：key = 归一化命令签名（去路径/行号），
+    ///     payload = 命令 + 退出码 + stderr 尾部。同签名成功时删除该条——坑被填上后
+    ///     还留着会误导后来者："别用这个命令"，可它现在明明能用。
+    ///   - `env_fact`：由 `codebase_intel` / `preflight_perf` 显式 seed，这里不写。
+    ///
+    /// **写工具 → 标脏 skip-list**：`write_file` / `edit_file` / `notebook_edit` 成功后，
+    /// 把路径加进本 agent 的 `cache_scope.dirty_paths`；之后这个 agent 读同一路径时
+    /// 会绕过缓存（门槛 2）。
+    fn record_exploration_cache(
+        &self,
+        agent_id: &str,
+        _step: u32,
+        name: &str,
+        input: &serde_json::Value,
+        output: &crate::tools::ToolOutput,
+    ) {
+        use crate::agent::exploration_cache::*;
+        use uuid::Uuid;
+
+        let config = self
+            .app_handle
+            .state::<crate::commands::ConfigManager>()
+            .get_config_snapshot();
+        if !config.enable_exploration_cache {
+            return;
+        }
+
+        // 写工具 → 标脏路径。
+        if matches!(name, "write_file" | "edit_file" | "notebook_edit") {
+            if let Some(path) = extract_target_path(input) {
+                if let Ok(mut scope) = self.cache_scope.lock() {
+                    scope.mark_written(&path);
+                }
+            }
+            return;
+        }
+
+        let db = self.app_handle.state::<crate::db::Database>();
+        let (mission_id, base_commit) = match (|| -> Option<(String, String)> {
+            let mid = db
+                .with_conn(|conn| crate::db::queries::get_mission_id_for_agent(conn, agent_id))
+                .ok()??;
+            let bc = db
+                .with_conn(|conn| crate::db::queries::get_agent_commit_hashes(conn, agent_id))
+                .ok()?
+                .base_commit_hash?;
+            Some((mid, bc))
+        })() {
+            Some(pair) => pair,
+            None => return,
+        };
+
+        // 两条写入路径共用：producer_task_id 用来在命中标记里回答
+        // "这条经验是谁留下的"。拿不到不影响缓存本身。
+        let producer_task_id: Option<String> = db
+            .with_conn(|conn| crate::db::queries::get_task_id_for_agent(conn, agent_id))
+            .ok()
+            .flatten();
+
+        // `shell_exec` 的 pitfall 路径。
+        //
+        // 成败判据用 `is_error` 而不是 meta 里的 `exit_code`：成功路径走
+        // `ToolOutput::ok`，压根不带 `exit_code` 字段；watchdog 杀进程时同样没有。
+        // 拿 `exit_code` 当判据会让"成功即清坑"整条失效。
+        if name == "shell_exec" {
+            let Some(cmd) = input.get("command").and_then(|v| v.as_str()) else {
+                return;
+            };
+            let sig = pitfall_signature(cmd);
+
+            if !output.is_error {
+                // 同签名命令这次跑通了 → 删掉那条 pitfall。坑被填上后还留着
+                // 会误导后来者："别用这个命令"，可它现在明明能用。
+                let _ = db.with_conn(|conn| {
+                    crate::db::queries::clear_exploration_cache_key(
+                        conn,
+                        &mission_id,
+                        KIND_PITFALL,
+                        &sig,
+                    )
+                });
+                return;
+            }
+
+            let parsed = serde_json::from_str::<serde_json::Value>(&output.content).ok();
+            let exit_code = output
+                .meta
+                .as_ref()
+                .and_then(|m| m.get("exit_code"))
+                .and_then(|v| v.as_i64())
+                .or_else(|| {
+                    parsed
+                        .as_ref()
+                        .and_then(|p| p.get("exit_code"))
+                        .and_then(|v| v.as_i64())
+                })
+                .unwrap_or(-1);
+            let stderr_tail = parsed
+                .as_ref()
+                .and_then(|p| p.get("stderr_tail"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+
+            let payload_text = serde_json::json!({
+                "command": cmd,
+                "exit_code": exit_code,
+                "stderr_tail": tail_bytes(&stderr_tail, PITFALL_STDERR_TAIL_BYTES),
+            })
+            .to_string();
+
+            let entry_id = format!("cache-{}", Uuid::new_v4());
+            let new_entry = crate::db::queries::NewCacheEntry {
+                id: &entry_id,
+                mission_id: &mission_id,
+                kind: KIND_PITFALL,
+                // `pitfall` 描述的是环境而非代码快照，不绑 base_commit。
+                cache_key: &sig,
+                base_commit: "",
+                tool_name: Some(name),
+                payload: &payload_text,
+                digest: "",
+                producer_task_id: producer_task_id.as_deref(),
+            };
+            let _ =
+                db.with_conn(|conn| crate::db::queries::upsert_exploration_cache(conn, &new_entry));
+            return;
+        }
+
+        // `tool_memo` 路径（只读探查工具 + 成功 + 内容适合跨 agent 复用）。
+        if is_memoizable_tool(name)
+            && !output.is_error
+            && is_cacheable_tool_output(&output.content, output.meta.as_ref())
+        {
+            let key = tool_memo_key(name, input);
+            // `read_file` 存 mtime:size 指纹，读回时比对；其余工具是聚合结果，
+            // 没有单一文件可比，靠 base_commit 失效即可。
+            let digest = if name == "read_file" {
+                extract_target_path(input)
+                    .and_then(|p| self.tool_executor.resolve_path_for_cache(&p))
+                    .and_then(|abs| file_freshness_stamp(&abs))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+
+            let entry_id = format!("cache-{}", Uuid::new_v4());
+            let new_entry = crate::db::queries::NewCacheEntry {
+                id: &entry_id,
+                mission_id: &mission_id,
+                kind: KIND_TOOL_MEMO,
+                cache_key: &key,
+                base_commit: &base_commit,
+                tool_name: Some(name),
+                payload: &output.content,
+                digest: &digest,
+                producer_task_id: producer_task_id.as_deref(),
+            };
+            let _ =
+                db.with_conn(|conn| crate::db::queries::upsert_exploration_cache(conn, &new_entry));
+        }
     }
 
     /// Single-Agent Uplift Phase 1.2: 执行 todo_write 工具。
@@ -5139,6 +5443,137 @@ impl AgentEngine {
             Err(e) => ToolOutput {
                 content: serde_json::json!({
                     "error": "artifact_error",
+                    "message": e.to_string(),
+                })
+                .to_string(),
+                is_error: true,
+                meta: None,
+            },
+        }
+    }
+
+    /// 执行 `report_upstream_defect` 工具：反查当前 task_id → 校验 target 在上游闭包内 →
+    /// 去重 → 插入 `task_defect_reports`(status='open') → 双向记事件 → 返回"已受理"。
+    ///
+    /// 展开动作由 scheduler poll 统一消费，agent 这里**不阻塞**。这是关键设计：
+    /// agent 的 worktree 从上游产物派生，等在这里也等不到新版本；本 agent 的克隆
+    /// 会重跑，现在这次执行的产出注定被 supersede，卡住只是白烧 wall-clock。
+    async fn execute_report_upstream_defect(
+        &self,
+        agent_id: &str,
+        step: u32,
+        input: &serde_json::Value,
+    ) -> crate::tools::ToolOutput {
+        use crate::tools::ToolOutput;
+
+        #[derive(Debug, serde::Deserialize)]
+        struct Input {
+            target_task_id: String,
+            severity: String, // "blocking" | "major" | "minor"
+            description: String,
+            evidence: String,
+            artifact_ref: Option<String>,
+        }
+
+        let parsed: Input = match serde_json::from_value(input.clone()) {
+            Ok(v) => v,
+            Err(e) => {
+                return ToolOutput {
+                    content: serde_json::json!({
+                        "error": "parameter_error",
+                        "message": format!("report_upstream_defect input parse failed: {e}"),
+                    })
+                    .to_string(),
+                    is_error: true,
+                    meta: None,
+                };
+            }
+        };
+
+        let db = self.app_handle.state::<Database>();
+        let agent = agent_id.to_string();
+        // 闭包要 move 走 parsed，但事件与返回文案还要用到这两个字段——先留一份副本。
+        let target_task_id = parsed.target_task_id.clone();
+        let severity = parsed.severity.clone();
+        let result = db.with_conn(move |conn| {
+            crate::agent::rework::file_agent_defect_report(
+                conn,
+                &agent,
+                &crate::agent::rework::AgentDefectRequest {
+                    target_task_id: &parsed.target_task_id,
+                    severity: &parsed.severity,
+                    description: &parsed.description,
+                    evidence: &parsed.evidence,
+                    artifact_ref: parsed.artifact_ref.as_deref(),
+                },
+            )
+        });
+
+        match result {
+            Ok(filed) => {
+                let (mission_id, reporter_task_id, defect_id, was_dup) = (
+                    filed.mission_id,
+                    filed.reporter_task_id,
+                    filed.defect_id,
+                    filed.was_duplicate,
+                );
+                // 记在 reporter 自己的事件流上（emit + 落 agent_events.kind='defect_reported'，
+                // 迁移 046 已把这个 kind 加进 CHECK 约束）。target 侧的 `defect_received`
+                // 由 scheduler 在展开那一波时补——此刻 target 的 agent 可能早就退出了，
+                // 事件挂在一个已结束的 agent 上对用户没有意义。
+                self.emit_event_with_meta(
+                    agent_id,
+                    step,
+                    "defect_reported",
+                    &format!(
+                        "Reported {} defect against upstream task {}",
+                        severity, target_task_id
+                    ),
+                    Some(serde_json::json!({
+                        "defectId": defect_id,
+                        "missionId": mission_id,
+                        "targetTaskId": target_task_id,
+                        "reporterTaskId": reporter_task_id,
+                        "severity": severity,
+                        "duplicate": was_dup,
+                    })),
+                );
+
+                let _ = self.app_handle.emit(
+                    "defect-reported",
+                    serde_json::json!({
+                        "missionId": mission_id,
+                        "defectId": defect_id,
+                        "targetTaskId": target_task_id,
+                        "reporterTaskId": reporter_task_id,
+                        "severity": severity,
+                        "duplicate": was_dup,
+                    }),
+                );
+
+                let msg = if was_dup {
+                    format!(
+                        "Defect report accepted (duplicate of existing report {defect_id}). \
+                         Continue your work and call task_complete when ready."
+                    )
+                } else {
+                    format!(
+                        "Defect report {} filed against task {}. The orchestrator will \
+                         evaluate it for rework; a rerun is NOT guaranteed (depends on \
+                         rework budget and severity). Continue your work and call \
+                         task_complete when ready.",
+                        defect_id, target_task_id
+                    )
+                };
+                ToolOutput {
+                    content: msg,
+                    is_error: false,
+                    meta: None,
+                }
+            }
+            Err(e) => ToolOutput {
+                content: serde_json::json!({
+                    "error": "defect_report_error",
                     "message": e.to_string(),
                 })
                 .to_string(),

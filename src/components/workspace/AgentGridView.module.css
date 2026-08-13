@@ -6,19 +6,25 @@
   overflow: hidden;
 }
 
-.grid[data-count="1"] {
-  grid-template-columns: 1fr;
-}
-
+/* FR-02.2: ≤2 个 agent 时退化成单列——两个窄窗格并排读不了终端输出。 */
+.grid[data-count="1"],
 .grid[data-count="2"] {
-  grid-template-columns: 1fr 1fr;
-  grid-template-rows: 1fr;
+  grid-template-columns: 1fr;
 }
 
 .grid[data-count="3"],
 .grid[data-count="4"] {
   grid-template-columns: 1fr 1fr;
   grid-template-rows: 1fr 1fr;
+}
+
+/*
+ * FR-02.4: 超过 4 个 agent 时不再压缩行高，改为固定最小行高 + 纵向滚动。
+ * 没有这条的话 grid-auto-rows: 1fr 会把 N 行塞进一屏，每格只剩几十像素。
+ */
+.gridScroll {
+  grid-auto-rows: minmax(260px, 1fr);
+  overflow-y: auto;
 }
 
 .cell {
@@ -32,6 +38,7 @@
   border-right: none;
 }
 
-.grid[data-count="1"] .cell {
+.grid[data-count="1"] .cell,
+.grid[data-count="2"] .cell {
   border-right: none;
 }

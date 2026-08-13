@@ -248,6 +248,45 @@ impl ToolExecutor {
         self.workspace_root.display().to_string()
     }
 
+    /// 探查缓存（迁移 045）用：把工具输入里的相对路径解析成本 executor 眼中的
+    /// 绝对路径。走的是与 `read_file` 完全相同的 [`resolve_path`]，所以缓存算出的
+    /// mtime 指纹和工具真正会读的文件必然是同一个——越界路径返回 `None`。
+    ///
+    /// [`resolve_path`]: Self::resolve_path
+    pub fn resolve_path_for_cache(&self, rel_path: &str) -> Option<PathBuf> {
+        self.resolve_path(rel_path).ok()
+    }
+
+    /// 探查缓存（迁移 045）用：本 executor 是否已经读过/写过这个路径。
+    ///
+    /// 缓存层靠它避开一个反向优化：同一个 agent 重读同一文件时，`read_file`
+    /// 会返回极小的 `file_unchanged_since_last_read` stub，比返回整份缓存内容
+    /// 省得多。已经见过的路径应当放行给 executor，让 stub 生效。
+    pub fn has_seen_path_for_cache(&self, rel_path: &str) -> bool {
+        let Ok(full) = self.resolve_path(rel_path) else {
+            return false;
+        };
+        let canonical = full
+            .canonicalize()
+            .unwrap_or_else(|_| Self::normalize_lexical(&full));
+        self.has_been_seen(&canonical)
+    }
+
+    /// 探查缓存（迁移 045）用：`read_file` 被缓存短路时，仍要把路径登记进
+    /// `read_paths`。
+    ///
+    /// 不登记会造成一个隐蔽的回归：`edit_file` 有"必须先读过"的前置校验，
+    /// 而缓存命中时 `read_file` 根本没进 executor。agent 明明读到了内容，
+    /// 接着 edit 却被告知"你没读过这个文件"——缓存把一条正常路径变成了死路。
+    pub fn note_cached_read(&self, rel_path: &str) {
+        if let Ok(full) = self.resolve_path(rel_path) {
+            let canonical = full
+                .canonicalize()
+                .unwrap_or_else(|_| Self::normalize_lexical(&full));
+            self.record_path_mtime(canonical);
+        }
+    }
+
     pub async fn execute(&self, tool_name: &str, input: &serde_json::Value) -> ToolOutput {
         match tool_name {
             "read_file" => self.read_file(input).await,

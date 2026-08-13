@@ -312,3 +312,118 @@ export function computeDagLayout(
     height: Math.max(totalHeight, NODE_HEIGHT + PADDING * 2 + MENU_CLEARANCE),
   };
 }
+
+// ---------------------------------------------------------------------------
+// 返工 defect 叠加层（迁移 044）
+// ---------------------------------------------------------------------------
+
+/** 一条 defect 溯源虚线：从上报方指回被投诉的上游。 */
+export interface DefectOverlayEdge {
+  defectId: string;
+  /** 上报方 task id。人工 / merge 归因等无上报方的通道不产生连线。 */
+  from: string;
+  /** 被投诉的上游 task id。 */
+  to: string;
+  severity: string;
+  status: string;
+  path: string;
+  /** 标签锚点，画 `!` 徽章用。 */
+  labelX: number;
+  labelY: number;
+}
+
+/** 挂在单个节点上的 defect 计数（含无上报方、画不出连线的那些）。 */
+export interface DefectOverlayMarker {
+  taskId: string;
+  openCount: number;
+  totalCount: number;
+  /** 该节点未决 defect 里最高的严重度，决定徽章配色。 */
+  topSeverity: string;
+}
+
+export interface DefectOverlay {
+  edges: DefectOverlayEdge[];
+  markers: DefectOverlayMarker[];
+}
+
+/** 只有这几个 severity；比较时按此数组下标取"最严重"。 */
+const SEVERITY_RANK = ["minor", "major", "blocking"];
+
+/**
+ * 从**已经算好**的节点坐标生成 defect 叠加层。
+ *
+ * # 为什么单独一个函数，而不是把 defect 喂进 `computeDagLayout`
+ *
+ * defect 边天然是**逆向**的（下游 → 上游），把它并进 `depMap` 就等于在图里
+ * 造环。而 `getLayer`（本文件 71-88 行）遇环只是靠 `visited` 返回 0 兜底，
+ * 不会报错——它会静默产出一组错误的层号，整张图排版垮掉且没有任何提示。
+ *
+ * 所以这里的输入是坐标而不是拓扑：defect 是**元数据叠加层**，永不参与布局
+ * 计算。"物理无环"因此是构造性保证，而不是靠调用方自觉。
+ */
+export function computeDefectOverlay(
+  defects: Array<{
+    id: string;
+    targetTaskId: string;
+    reporterTaskId: string | null;
+    severity: string;
+    status: string;
+  }>,
+  nodes: NodeLayout[],
+): DefectOverlay {
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const edges: DefectOverlayEdge[] = [];
+  const markerAcc = new Map<string, DefectOverlayMarker>();
+
+  for (const d of defects) {
+    const target = nodeById.get(d.targetTaskId);
+    if (!target) continue;
+
+    // 徽章挂在**被投诉方**：用户要找的是"哪个节点有问题"，不是"谁在抱怨"。
+    const marker = markerAcc.get(d.targetTaskId) ?? {
+      taskId: d.targetTaskId,
+      openCount: 0,
+      totalCount: 0,
+      topSeverity: "minor",
+    };
+    marker.totalCount += 1;
+    if (d.status === "open") {
+      marker.openCount += 1;
+      if (SEVERITY_RANK.indexOf(d.severity) > SEVERITY_RANK.indexOf(marker.topSeverity)) {
+        marker.topSeverity = d.severity;
+      }
+    }
+    markerAcc.set(d.targetTaskId, marker);
+
+    // 已决的 defect 不再画线：图上只该有"当前待处理"的噪音，历史进面板看。
+    if (d.status !== "open") continue;
+    if (!d.reporterTaskId) continue;
+    const reporter = nodeById.get(d.reporterTaskId);
+    if (!reporter || reporter.id === target.id) continue;
+
+    // 从上报方左边缘出发、进上游右边缘：跟正向依赖边走的是同两个端口面，
+    // 视觉上一眼能看出这是条"逆流"的线。
+    const x1 = reporter.x;
+    const y1 = reporter.y + NODE_HEIGHT / 2;
+    const x2 = target.x + NODE_WIDTH;
+    const y2 = target.y + NODE_HEIGHT / 2;
+    // 向下绕一个身位，避免和它下面那条正向依赖边完全重叠。
+    const sag = NODE_HEIGHT * 0.9;
+    const cx = (x1 + x2) / 2;
+    const cy = Math.max(y1, y2) + sag;
+
+    edges.push({
+      defectId: d.id,
+      from: d.reporterTaskId,
+      to: d.targetTaskId,
+      severity: d.severity,
+      status: d.status,
+      path: `M ${x1} ${y1} C ${cx} ${cy}, ${cx} ${cy}, ${x2} ${y2}`,
+      labelX: cx,
+      // 二次贝塞尔在 t=0.5 处的高度（两个控制点重合，退化成 quadratic）。
+      labelY: (y1 + y2) / 4 + cy / 2,
+    });
+  }
+
+  return { edges, markers: Array.from(markerAcc.values()) };
+}

@@ -1,10 +1,11 @@
 import { useMemo, useState, useRef, useEffect, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import type { TaskInfo } from "../../ipc/commands";
-import type { NodeLayout } from "./dag-layout";
+import type { NodeLayout, DefectOverlayMarker } from "./dag-layout";
 import { NODE_WIDTH, NODE_HEIGHT } from "./dag-layout";
 import { RoleBadge } from "./RoleBadge";
 import { TaskNodeTooltip } from "./TaskNodeTooltip";
+import { formatCostCompact } from "../../utils/cost-budget";
 import {
   parseAdditionalSkills,
   parseConsumedArtifacts,
@@ -27,6 +28,14 @@ interface TaskNodeProps {
   onDrag?: (taskId: string, dx: number, dy: number) => void;
   viewportScale?: number;
   onElevate?: (taskId: string | null) => void;
+  /** FR-05.7: 该 task 的累计花费（USD）。undefined / 0 时不渲染费用标签。 */
+  costUsd?: number;
+  /** FR-05.7: agents.name（如 "Agent a1b2c3d4"）。拿不到时退回 agent id 前 6 位。 */
+  agentName?: string;
+  /** 返工闭环：打开 ReworkRequestDialog。未传则菜单里不出现该项。 */
+  onRequestRework?: (task: TaskInfo) => void;
+  /** 返工闭环：这个节点身上挂了几条 defect，由 `computeDefectOverlay` 算出。 */
+  defectMarker?: DefectOverlayMarker;
 }
 
 const COMPLEXITY_COLORS: Record<string, string> = {
@@ -44,7 +53,7 @@ const STATUS_ICONS: Record<string, string> = {
   cancelled: "\u2014",
 };
 
-export function TaskNode({ task, layout, onEdit, onDelete, onSelect, selected, onDrag, viewportScale, onElevate }: TaskNodeProps) {
+export function TaskNode({ task, layout, onEdit, onDelete, onSelect, selected, onDrag, viewportScale, onElevate, costUsd, agentName, onRequestRework, defectMarker }: TaskNodeProps) {
   const { t } = useTranslation("mission");
   const [menuOpen, setMenuOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -62,6 +71,15 @@ export function TaskNode({ task, layout, onEdit, onDelete, onSelect, selected, o
   const skills = useMemo(() => parseAdditionalSkills(task), [task]);
   const produced = useMemo(() => parseProducedArtifacts(task), [task]);
   const consumed = useMemo(() => parseConsumedArtifacts(task), [task]);
+
+  // 返工闭环：被取代的节点只是审计留存，不再是权威版本。
+  // 注意它的 `task.status` 保持原样（completed 仍是 completed）——图上"这节点
+  // 跑完过没有"和"这节点还算不算数"是两个正交的问题，别把它们并成一个字段。
+  const superseded = Boolean(task.superseded_by);
+  const iteration = task.iteration ?? 1;
+  // 只有跑过的节点才谈得上返工：pending 节点改依赖或直接编辑即可（不变式 I5）。
+  const canRequestRework =
+    Boolean(onRequestRework) && !superseded && task.status !== "pending";
 
   const cancelTooltipClose = useCallback(() => {
     if (tooltipCloseTimerRef.current) {
@@ -177,9 +195,10 @@ export function TaskNode({ task, layout, onEdit, onDelete, onSelect, selected, o
     >
       <div
         ref={nodeRef}
-        className={`${styles.node} ${selected ? styles.selected : ""}`}
+        className={`${styles.node} ${selected ? styles.selected : ""} ${superseded ? styles.superseded : ""}`}
         data-status={task.status}
         data-kind={task.kind ?? "work"}
+        data-superseded={superseded ? "true" : undefined}
         style={{ cursor: dragging ? "grabbing" : "default" }}
         onMouseEnter={() => {
           if (menuOpen) return;
@@ -205,6 +224,23 @@ export function TaskNode({ task, layout, onEdit, onDelete, onSelect, selected, o
             </span>
           )}
           <span className={styles.title}>{task.title}</span>
+          {iteration > 1 && (
+            <span
+              className={styles.iterationBadge}
+              title={t("taskNode.iterationTooltip", { n: iteration })}
+            >
+              #{iteration}
+            </span>
+          )}
+          {defectMarker && defectMarker.openCount > 0 && (
+            <span
+              className={styles.defectBadge}
+              data-severity={defectMarker.topSeverity}
+              title={t("taskNode.defectTooltip", { count: defectMarker.openCount })}
+            >
+              !{defectMarker.openCount > 1 ? defectMarker.openCount : ""}
+            </span>
+          )}
           <button
             className={styles.menuTrigger}
             type="button"
@@ -241,11 +277,26 @@ export function TaskNode({ task, layout, onEdit, onDelete, onSelect, selected, o
               {"\u2728"} {produced.length}
             </span>
           )}
-          {task.assigned_agent_id && (
-            <span className={styles.agentTag}>
-              {task.assigned_agent_id.substring(0, 6)}
-            </span>
-          )}
+          {/* FR-05.7: 右半区放"这个节点跑得怎么样"——谁在跑、烧了多少。
+              节点只有 200px 宽，两者都靠 margin-left:auto 挤到右侧并各自截断。 */}
+          <div className={styles.metaRight}>
+            {task.assigned_agent_id && (
+              <span
+                className={styles.agentTag}
+                title={agentName ?? task.assigned_agent_id}
+              >
+                {agentName ?? task.assigned_agent_id.substring(0, 6)}
+              </span>
+            )}
+            {costUsd !== undefined && costUsd > 0 && (
+              <span
+                className={styles.costTag}
+                title={t("taskNode.costTooltip", { cost: costUsd.toFixed(4) })}
+              >
+                {formatCostCompact(costUsd)}
+              </span>
+            )}
+          </div>
         </div>
 
         {menuOpen && (
@@ -262,6 +313,21 @@ export function TaskNode({ task, layout, onEdit, onDelete, onSelect, selected, o
             >
               {t("taskNode.edit")}
             </button>
+            {canRequestRework && (
+              <button
+                className={styles.menuItem}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenuOpen(false);
+                  cancelTooltipClose();
+                  setTooltipAnchor(null);
+                  onRequestRework?.(task);
+                }}
+                title={t("taskNode.requestReworkHint")}
+              >
+                {t("taskNode.requestRework")}
+              </button>
+            )}
             <button
               className={`${styles.menuItem} ${styles.menuDanger}`}
               onClick={(e) => {
@@ -342,6 +408,18 @@ export function TaskNode({ task, layout, onEdit, onDelete, onSelect, selected, o
             </div>
           )}
           <p className={styles.tooltipMeta}>{t("taskNode.status")} {task.status}</p>
+          {superseded && (
+            // 明确写出"status 没变、只是不再算数"，否则用户会以为节点被回滚了。
+            <p className={styles.tooltipMeta}>
+              {t("taskNode.supersededBy", { id: (task.superseded_by ?? "").slice(0, 8) })}
+            </p>
+          )}
+          {task.rework_reason && (
+            <div className={styles.tooltipError}>
+              <span className={styles.tooltipLabel}>{t("taskNode.reworkReason")}</span>
+              <span className={styles.tooltipErrorText}>{task.rework_reason}</span>
+            </div>
+          )}
           {task.last_error && (
             <div className={styles.tooltipError}>
               <span className={styles.tooltipLabel}>{t("taskNode.lastError")}</span>

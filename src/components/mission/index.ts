@@ -10,6 +10,8 @@ export { MissionList } from "./MissionList";
 export { MissionListItem } from "./MissionListItem";
 export { DeleteConfirmDialog } from "./DeleteConfirmDialog";
 export { RestartConfirmDialog } from "./RestartConfirmDialog";
+export { ReworkRequestDialog } from "./ReworkRequestDialog";
+export { DefectPanel } from "./DefectPanel";
 export { PlannerLoopPanel } from "./PlannerLoopPanel";
 export { RoleBadge } from "./RoleBadge";
 export { ArtifactBadge } from "./ArtifactBadge";
@@ -23,4 +25,4 @@ export {
   BUILTIN_ROLES,
 } from "./task-meta";
 export type { ArtifactDecl, FileScopeHints, RoleMeta } from "./task-meta";
-export { computeDagLayout } from "./dag-layout";
+export { computeDagLayout, computeDefectOverlay } from "./dag-layout";

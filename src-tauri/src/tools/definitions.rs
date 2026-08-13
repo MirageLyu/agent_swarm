@@ -192,6 +192,76 @@ pub const ENTER_PLAN_MODE_TOOL: &str = "enter_plan_mode";
 /// Single-Agent Uplift B1: AskUserQuestion 工具名常量。
 pub const ASK_USER_QUESTION_TOOL: &str = "ask_user_question";
 
+/// DAG 返工闭环：下游 agent 上报上游缺陷的工具名。
+pub const REPORT_UPSTREAM_DEFECT_TOOL: &str = "report_upstream_defect";
+
+/// 返工闭环的第一条触发通道：下游 agent 发现上游产物有问题时主动上报。
+///
+/// 这个工具存在的理由，是它填的正是端到端交付失败里最贵的那个洞：tester 发现
+/// implementer 写错了，除了在自己的 completion summary 里抱怨一句之外**无处可去**，
+/// 于是 mission 顶着一个已知的 bug 走到"全部完成"。
+///
+/// 语义上它是**非阻塞**的：调用后 agent 应当继续把自己能做的部分做完再
+/// `task_complete`，而不是停下等返工。原因有二——
+///   1. 下游 agent 的 worktree 是从上游产物派生的，等在这里也等不到新版本；
+///   2. 返工波次由 scheduler 在下一个 tick 统一展开，本 agent 的克隆会重跑，
+///      现在这次执行的产出注定要被取代，卡住只是白烧 wall-clock。
+///
+/// severity 语义（直接决定准入）：
+///   - `blocking` / `major`：进入准入判定，可能触发一波级联返工
+///   - `minor`：默认**不**触发返工，只记录在案给人看
+///
+/// 滥用防护不在 prompt 里而在准入规则里：单链 iteration 上限挡互相甩锅，
+/// mission 级波次预算挡整体空转，同 target + 同 reporter + 同描述去重挡刷屏。
+pub fn report_upstream_defect_tool_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: REPORT_UPSTREAM_DEFECT_TOOL.to_string(),
+        description:
+            "Report that an UPSTREAM task you depend on produced defective output, so the \
+             orchestrator can re-run that task (and everything downstream of it) with your \
+             feedback. Use this when you find a real defect in work you inherited — a bug, a \
+             missing requirement, a broken interface, an artifact that does not match its \
+             declared contract. \
+             Do NOT use it for problems in your OWN work (just fix those), for style \
+             preferences, or for things you can work around cheaply. \
+             This call does NOT block and does NOT re-run anything immediately: file the \
+             report, then continue and finish whatever part of your task is still doable, and \
+             call task_complete as usual. A rerun of the upstream task is scheduled separately \
+             and may be declined if the rework budget is exhausted. \
+             Be specific and evidence-based — your description is handed verbatim to the agent \
+             that redoes the work, and a vague report produces a vague fix."
+                .to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "target_task_id": {
+                    "type": "string",
+                    "description": "ID of the upstream task that produced the defect. Must be a task you actually depend on — use the IDs shown in your task context / handoff packets."
+                },
+                "severity": {
+                    "type": "string",
+                    "enum": ["blocking", "major", "minor"],
+                    "description": "blocking = you cannot deliver correct work at all; major = you can proceed but the delivered result is wrong; minor = worth recording, will NOT trigger a rerun."
+                },
+                "description": {
+                    "type": "string",
+                    "description": "What is wrong, stated so the upstream agent can act on it without guessing. Name the function/file/behavior, say what it does now and what it must do instead."
+                },
+                "evidence": {
+                    "type": "string",
+                    "description": "Concrete proof: failing test name and assertion, command output, the exact input that misbehaves. Reports without evidence are much more likely to produce another broken rerun."
+                },
+                "artifact_ref": {
+                    "type": "string",
+                    "description": "Optional artifact id (`<task_id>.<local_name>`) whose contents are defective."
+                }
+            },
+            "required": ["target_task_id", "severity", "description", "evidence"]
+        }),
+        cache_control: None,
+    }
+}
+
 /// Single-Agent Uplift B1: AskUserQuestion 工具定义。
 ///
 /// 适用场景：当且仅当下列条件都满足，才该调用这个工具：
@@ -473,6 +543,8 @@ pub fn coding_agent_tools_with_artifact_support() -> Vec<ToolDefinition> {
     tools.push(todo_write_tool_definition());
     tools.push(enter_plan_mode_tool_definition());
     tools.push(ask_user_question_tool_definition());
+    // 只给编排下的 coding agent：chat agent 没有上游任务，这个工具对它无意义。
+    tools.push(report_upstream_defect_tool_definition());
     tools.push(task_complete_tool_definition());
     tools
 }

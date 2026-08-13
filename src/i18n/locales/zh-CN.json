@@ -79,7 +79,18 @@
     "paletteCmd": {
       "newMission": "新建任务",
       "switchTo": "切换到 {{view}}",
-      "toggleTheme": "切换主题"
+      "toggleTheme": "切换主题",
+      "sendBreadcrumb": "发送提示",
+      "breadcrumbPlaceholder": "输入要广播给所有运行中 Agent 的提示…",
+      "breadcrumbHint": "按 ⏎ 广播给「{{mission}}」中所有运行中的 Agent，Esc 返回。"
+    },
+    "metrics": {
+      "agents": "Agent："
+    },
+    "sidebarAgents": {
+      "label": "Agent",
+      "empty": "暂无 Agent",
+      "idle": "空闲"
     }
   },
   "settings": {
@@ -168,7 +179,31 @@
     "explicitMergeNodeOff": "隐式 theirs 兜底（默认）",
     "mergeVerifyCommandLabel": "Merge 节点 verify 命令（全局默认）",
     "mergeVerifyCommandPlaceholder": "如 cargo check、npm run build、pnpm test",
-    "mergeVerifyCommandHint": "Merge agent 调用 `task_complete` 前**必须**成功执行（exit code = 0）的 shell 命令。通过 CommandPasses guardrail 强制，300s 超时。留空 = 不设硬 gate（merge agent 仍可用 shell_exec 自评，但无自动校验）。「启用显式 merge 节点」关闭时此项禁用。"
+    "mergeVerifyCommandHint": "Merge agent 调用 `task_complete` 前**必须**成功执行（exit code = 0）的 shell 命令。通过 CommandPasses guardrail 强制，300s 超时。留空 = 不设硬 gate（merge agent 仍可用 shell_exec 自评，但无自动校验）。「启用显式 merge 节点」关闭时此项禁用。",
+    "reworkHeader": "返工闭环与共享探查",
+    "reworkIntro": "当下游任务发现上游产出有问题时，返工闭环会重跑上游任务以及所有已经基于它构建的下游。共享探查缓存则避免并行 agent 反复摸索同一份代码库。",
+    "reworkEnabledLabel": "返工闭环",
+    "reworkEnabledOn": "启用",
+    "reworkEnabledOff": "关闭",
+    "reworkEnabledHint": "关闭时，撞上错误上游产出的 agent 只能在本地绕开。启用后，出问题的任务会被克隆成一个新节点，投诉内容作为它的任务简报；已经跑过的下游一并克隆，旧节点置灰留档。图始终无环——没有任何节点是原地重跑的。",
+    "maxWavesLabel": "每个 mission 的返工波次",
+    "maxWavesHint": "断路器。每展开一次消耗一个波次；用尽后新的投诉仍会记录，但不再展开。设为 0 则完全关闭自动展开。",
+    "maxIterationsLabel": "单节点迭代上限",
+    "maxIterationsHint": "内层断路器。即使波次还有剩余，同一个任务被克隆的次数也不会超过这个值——它防止某一个怎么修都修不好的节点吃掉整个预算。",
+    "autoEvaluatorLabel": "评审自动开投诉",
+    "autoEvaluatorOn": "自动",
+    "autoEvaluatorOff": "仅手动",
+    "autoEvaluatorHint": "评审给出的分数低于质量阈值时自动提交一条投诉。如果你更想自己看过低分再手动点「请求返工」，就关掉它——无论开关如何，分数都照常记录。",
+    "explorationCacheLabel": "共享探查缓存",
+    "explorationCacheOn": "启用",
+    "explorationCacheOff": "关闭",
+    "explorationCacheHint": "同一 mission 内的 agent 共享只读查询（列目录、搜索、读文件）和失败命令的复盘。写操作从不缓存；某个 agent 改过的文件，它自己再读时一定读真实内容——读到过期内容比多读一次糟糕得多。",
+    "cacheStatsLabel": "缓存内容（当前选中 mission）",
+    "cacheStatsNoMission": "选中一个 mission 才能看到它的缓存。缓存按 mission 隔离，随 mission 一起删除。",
+    "cacheStatsBody": "共 {{total}} 条——工具结果 {{memos}} 条，坑 {{pitfalls}} 条，环境事实 {{facts}} 条。累计命中 {{hits}} 次，省下约 {{kb}} KB 的重复输出。",
+    "clearCache": "清空缓存",
+    "clearingCache": "正在清空…",
+    "clearCacheHint": "缓存内容过期时的逃生阀。清空后 agent 下次运行会从零重新探查。"
   },
   "mission": {
     "title": "任务",
@@ -346,7 +381,8 @@
       "showReferenceEdges": "显示参考依赖 ({{count}})",
       "hideReferenceEdges": "隐藏参考依赖 ({{count}})",
       "referenceEdgesHint": "参考依赖：携带文档型 artifact 的边（架构文档 / 接口契约 / 报告等）。默认折叠以避免视觉拥挤；展开可查看完整 artifact 流向。",
-      "referenceFanOutTooltip": "该节点向下游分发 {{count}} 份文档型 artifact（已折叠）。点击工具栏「显示参考依赖」展开。"
+      "referenceFanOutTooltip": "该节点向下游分发 {{count}} 份文档型 artifact（已折叠）。点击工具栏「显示参考依赖」展开。",
+      "defectEdgeTooltip": "返工投诉（{{severity}}）——下游节点报告该上游节点的产出有问题。"
     },
     "taskNode": {
       "edit": "编辑",
@@ -359,7 +395,14 @@
       "status": "状态：",
       "lastError": "上次错误：",
       "mergeNodeBadge": "Merge 节点（planner 自动插入以合并两个 parent）",
-      "mergeParents": "合并："
+      "mergeParents": "合并：",
+      "costTooltip": "累计花费：${{cost}}",
+      "iterationTooltip": "第 {{n}} 次返工。本节点由此前某次尝试克隆而来，那一版的产出被判定有缺陷。",
+      "defectTooltip": "有 {{count}} 条未决投诉指向本节点。调度器展开下一波返工时它会被重跑。",
+      "requestRework": "请求返工…",
+      "requestReworkHint": "带上你的反馈重跑该任务，并把所有已经基于它跑过的下游任务一并重跑。消耗一次返工额度。",
+      "supersededBy": "已被 {{id}} 取代——仅作审计留存，这一版不再被采信。",
+      "reworkReason": "返工理由："
     },
     "plannerStream": {
       "thinking": "思考中…",
@@ -385,7 +428,14 @@
         "ready": "就绪",
         "failed": "失败",
         "cancelled": "已取消"
-      }
+      },
+      "costLabel": "Mission 花费 / 预算",
+      "costTooltip": "已花费 ${{cost}}，预算 ${{budget}}",
+      "reworkLabel": "返工 {{used}}/{{max}}",
+      "reworkTooltip": "已用 {{used}}/{{max}} 次返工额度。每一次会重跑一个任务，以及所有已经基于它跑过的下游任务。",
+      "reworkExhaustedTooltip": "返工额度已用尽——不会再自动返工，任务将以当前结果收尾。",
+      "openDefects_one": "· {{count}} 条未决",
+      "openDefects_other": "· {{count}} 条未决"
     },
     "taskDetail": {
       "emptyHint": "点击节点查看详情",
@@ -402,7 +452,9 @@
         "ready": "就绪",
         "failed": "失败",
         "cancelled": "已取消"
-      }
+      },
+      "title": "任务详情",
+      "cost": "费用"
     },
     "taskDialog": {
       "editTitle": "编辑任务",
@@ -442,6 +494,57 @@
       "argsPrefix": "参数",
       "expand": "展开",
       "collapse": "收起"
+    },
+    "rework": {
+      "title": "请求返工",
+      "description": "带上你的反馈重跑「{{title}}」。",
+      "cascadeNote": "这不是原地重试。该任务会被克隆成一个新节点，所有已经基于它跑过的下游任务也一并克隆；旧节点置灰保留在图上作为审计记录。只想原地重启某个 agent 的话，请用它面板上的「Kill + Restart」。",
+      "reasonLabel": "哪里不对",
+      "reasonPlaceholder": "factorial(0) 返回 0，但 0! 定义为 1。缺少 n < 2 的分支。",
+      "reasonHint": "这段文字会原样交给 agent 作为返工任务书。写「不对」它无从下手。",
+      "reasonRequired": "请先说明哪里不对再提交。",
+      "evidenceLabel": "证据（选填）",
+      "evidencePlaceholder": "复现步骤、报错输出，或 file:line 位置。",
+      "severityLabel": "严重程度",
+      "severity": {
+        "blocking": "阻塞",
+        "major": "严重",
+        "minor": "轻微"
+      },
+      "minorNote": "轻微问题只记录，不会触发返工。想让这个任务真的重跑，请选「严重」或「阻塞」。",
+      "budgetNote": "这将消耗第 {{next}}/{{max}} 次返工额度。",
+      "budgetExhausted": "{{max}} 次返工额度已全部用完。这条投诉会被记录，但不会展开返工。",
+      "submit": "提交返工请求",
+      "submitting": "提交中…",
+      "targetLabel": "返工哪个任务？",
+      "targetSelf": "{{title}}（当前任务）",
+      "targetHint": "选产出有问题的那个任务，未必是你正在看的这个。如果它写成这样只是因为上游交给它的东西就是坏的，那就投上游——返工它只会得到同样的结果。"
+    },
+    "defectPanel": {
+      "title": "返工投诉",
+      "counts": "{{open}} 条未决 / 共 {{total}} 条",
+      "showAll": "显示已处理",
+      "hideResolved": "隐藏已处理",
+      "allResolved": "没有未决的投诉。",
+      "source": {
+        "downstream_agent": "下游 agent",
+        "evaluator": "评审",
+        "human": "你",
+        "merge_conflict": "合并冲突",
+        "verify_failure": "校验失败"
+      },
+      "reportedBy": "由 {{name}} 上报",
+      "status": {
+        "open": "未决",
+        "accepted": "已受理",
+        "rejected": "已否决",
+        "resolved": "已解决"
+      },
+      "rejectedBecause": "否决原因：{{reason}}",
+      "showEvidence": "查看证据",
+      "hideEvidence": "收起证据",
+      "dismiss": "否决",
+      "dismissHint": "把这条投诉判为误报。不消耗返工额度，也不改变 DAG。"
     }
   },
   "workspace": {
@@ -484,7 +587,9 @@
     },
     "terminal": {
       "waitingForOutput": "等待输出…",
-      "noEventsYet": "尚无事件"
+      "noEventsYet": "尚无事件",
+      "collapse": "收起",
+      "showInput": "查看入参"
     },
     "noteBar": {
       "broadcastPlaceholder": "向所有运行中的 Agent 广播便签…（⌘↵）",
@@ -508,7 +613,10 @@
       "confirmKill": "再次点击确认终止",
       "noteDialogTitle": "向 {{name}} 发送便签",
       "notePlaceholder": "输入一段提示给 Agent…",
-      "send": "发送"
+      "send": "发送",
+      "rework": "带反馈返工…",
+      "reworkHint": "上报该任务产出的缺陷。任务会被克隆成新节点，所有已经基于它跑过的下游任务也一并克隆。消耗一次返工额度。",
+      "killRestartHint": "杀掉这个 agent，原地把同一个任务从头重跑。不消耗返工额度，也不影响下游任务。"
     },
     "intervention": {
       "notes": "便签",
@@ -800,5 +908,90 @@
     "disk_full": "磁盘空间不足或已超出配额。",
     "unknown": "发生了意外错误。",
     "fallback": "{{code}}"
+  },
+  "review": {
+    "header": {
+      "title": "代码审查",
+      "noMissions": "暂无可供审查的任务"
+    },
+    "filter": {
+      "all": "全部",
+      "needsReview": "待审查",
+      "approved": "已通过",
+      "summary": "{{files}} 个文件变更 · {{approved}} 已通过 · {{needsReview}} 待审查",
+      "approveAll": "全部通过",
+      "mergeAll": "全部合并",
+      "mergeAllNotice": "合并功能将在 Phase 2 开放，敬请期待"
+    },
+    "tree": {
+      "heading": "变更文件（{{count}}）",
+      "noChanges": "无变更",
+      "agentGroup": "{{name}}"
+    },
+    "diff": {
+      "loading": "加载差异中…",
+      "noAgents": "此任务暂无 Agent"
+    },
+    "action": {
+      "approve": "通过",
+      "reject": "拒绝",
+      "requestRevision": "请求修改",
+      "status": {
+        "approved": "已通过",
+        "rejected": "已拒绝",
+        "revision_requested": "待修改"
+      },
+      "revisionDialog": {
+        "title": "请求修改",
+        "placeholder": "说明需要做哪些修改…",
+        "cancel": "取消",
+        "submit": "提交"
+      },
+      "statusLabel": "状态：{{status}}"
+    },
+    "eval": {
+      "label": "评估器",
+      "evaluating": "评估中…",
+      "noResult": "尚未评估",
+      "runEval": "运行评估",
+      "issue_one": "{{count}} 个问题",
+      "issue_other": "{{count}} 个问题",
+      "autoFixed": "{{count}} 自动修复",
+      "needsReview": "{{count}} 待审查",
+      "scoreTitle": "评估分数：{{score}}/10"
+    },
+    "agentTab": {
+      "statusLabel": {
+        "approved": "已通过",
+        "rejected": "已拒绝",
+        "revision_requested": "待修改"
+      }
+    },
+    "annotation": {
+      "type": {
+        "bug": "缺陷",
+        "style": "风格",
+        "performance": "性能",
+        "security": "安全",
+        "suggestion": "建议"
+      },
+      "status": {
+        "open": "待审查",
+        "auto_fixed": "已自动修复",
+        "revision_requested": "已请求修改",
+        "dismissed": "已忽略"
+      },
+      "viewOriginal": "查看原始代码",
+      "hideOriginal": "隐藏原始代码",
+      "requestRevision": "请求修改",
+      "dismiss": "忽略",
+      "rework": "请求返工",
+      "reworkHint": "带着这条发现重跑产出这段代码的任务。与「请求修订」不同，它会真的重跑：该任务被克隆成新节点，已经建在它上面的下游一并克隆。消耗一个返工波次。",
+      "reworkFiled": "已提交返工请求，将在下一次调度轮询时展开。"
+    },
+    "viewer": {
+      "selectFile": "选择一个文件查看差异",
+      "binaryFile": "二进制文件 — 无法显示差异"
+    }
   }
 }

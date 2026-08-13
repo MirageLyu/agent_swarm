@@ -1,4 +1,5 @@
 import { DiffEditor } from "@monaco-editor/react";
+import { useTranslation } from "react-i18next";
 import type { DiffFile, AnnotationInfo } from "../../ipc";
 import { FileScore } from "./FileScore";
 import { EvaluatorAnnotation } from "./EvaluatorAnnotation";
@@ -10,6 +11,8 @@ interface DiffViewerProps {
   annotations?: AnnotationInfo[];
   fileScore?: number | null;
   onAnnotationStatusChange?: (id: string, newStatus: string) => void;
+  /** 返工闭环：给了才在每条标注上出现 "Request rework" 按钮。 */
+  onRequestRework?: (annotation: AnnotationInfo) => void;
 }
 
 const extLanguageMap: Record<string, string> = {
@@ -38,16 +41,18 @@ function detectLanguage(path: string): string {
   return extLanguageMap[ext] ?? "plaintext";
 }
 
-export function DiffViewer({ file, theme, annotations, fileScore, onAnnotationStatusChange }: DiffViewerProps) {
+export function DiffViewer({ file, theme, annotations, fileScore, onAnnotationStatusChange, onRequestRework }: DiffViewerProps) {
+  const { t } = useTranslation("review");
+
   if (!file) {
-    return <div className={styles.placeholder}>Select a file to view diff</div>;
+    return <div className={styles.placeholder}>{t("viewer.selectFile")}</div>;
   }
 
   const isBinary = file.old_content === null && file.new_content === null;
   if (isBinary) {
     return (
       <div className={styles.binaryNotice}>
-        Binary file — cannot display diff
+        {t("viewer.binaryFile")}
       </div>
     );
   }
@@ -69,6 +74,7 @@ export function DiffViewer({ file, theme, annotations, fileScore, onAnnotationSt
               key={ann.id}
               annotation={ann}
               onStatusChange={onAnnotationStatusChange}
+              onRequestRework={onRequestRework}
             />
           ))}
         </div>

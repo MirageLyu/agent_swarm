@@ -6,6 +6,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { PlannerProgressOverlay } from "./components/global/PlannerProgressOverlay";
 import { useUiStore } from "./stores/ui-store";
+import type { Theme } from "./stores/ui-store";
 import { useTheme } from "./hooks/useTheme";
 import { usePlannerEventSync } from "./hooks/usePlannerEventSync";
 import { MissionsView } from "./views/MissionsView";
@@ -50,10 +51,25 @@ export default function App() {
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key === "k") {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const store = useUiStore.getState();
+
+      // FM-09 FR-07.3 快捷键。⌘K 开关面板，其余三个是"预置命令"的直达入口。
+      // 全部只在 metaKey/ctrlKey 下触发，不会和输入框里的普通打字冲突。
+      if (e.key === "k") {
         e.preventDefault();
-        const store = useUiStore.getState();
         store.setCommandPaletteOpen(!store.commandPaletteOpen);
+      } else if (e.key === "n") {
+        e.preventDefault();
+        store.setActiveView("missions");
+      } else if (e.key === "b") {
+        // Send Breadcrumb：开面板并让用户在里面选（面板内是两段式：选命令 → 输文本）。
+        e.preventDefault();
+        store.setCommandPaletteOpen(true);
+      } else if (e.shiftKey && e.key.toLowerCase() === "t") {
+        e.preventDefault();
+        const order: Theme[] = ["system", "light", "dark"];
+        store.setTheme(order[(order.indexOf(store.theme) + 1) % order.length]);
       }
     }
     document.addEventListener("keydown", handleKeyDown);

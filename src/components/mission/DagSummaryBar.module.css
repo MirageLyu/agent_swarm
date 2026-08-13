@@ -24,3 +24,77 @@
 .separator {
   color: var(--color-text-tertiary);
 }
+
+/* FR-05.6: 费用进度条靠右，与任务计数分开成独立视觉组。 */
+.costGroup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+/* 返工预算计数片。`margin-left: auto` 把它和费用条一起推到右侧，
+   两者之间靠 gap 分开——顺序上返工在前，因为它更能决定 mission 的走向。 */
+.reworkChip {
+  margin-left: auto;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 7px;
+  border-radius: 10px;
+  color: var(--color-text-secondary);
+  background: var(--color-bg-tertiary);
+}
+
+/* 有预算片时费用条不该再抢 auto margin，否则两者会被推到一起。 */
+.reworkChip + .costGroup {
+  margin-left: var(--space-3);
+}
+
+.reworkChip[data-level="warning"] {
+  color: var(--color-warning);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.reworkChip[data-level="danger"] {
+  color: var(--color-error);
+  background: rgba(239, 68, 68, 0.12);
+  font-weight: 600;
+}
+
+.reworkOpen {
+  opacity: 0.8;
+}
+
+.costTrack {
+  width: 90px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--color-bg-tertiary);
+  overflow: hidden;
+}
+
+.costFill {
+  height: 100%;
+  border-radius: 2px;
+  transition: width var(--duration-normal) var(--ease-out);
+}
+
+.costFillNormal { background: var(--color-success); }
+.costFillWarning { background: var(--color-warning); }
+.costFillDanger { background: var(--color-error); }
+
+.costText {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+
+.costText[data-level="warning"] { color: var(--color-warning); }
+.costText[data-level="danger"] { color: var(--color-error); font-weight: 600; }
+
+@media (prefers-reduced-motion: reduce) {
+  .costFill { transition: none; }
+}

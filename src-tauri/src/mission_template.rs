@@ -243,6 +243,10 @@ mod tests {
                     last_failed_at: None,
                     kind: "work".into(),
                     merge_parents_json: None,
+                    original_task_id: None,
+                    iteration: 1,
+                    superseded_by: None,
+                    rework_reason: None,
                 })
                 .collect(),
             dependencies: deps

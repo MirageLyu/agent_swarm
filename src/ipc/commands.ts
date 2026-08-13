@@ -80,6 +80,89 @@ export interface TaskInfo {
    * 时展开"合并了哪两个 task"。
    */
   merge_parents_json?: string | null;
+  /**
+   * 返工闭环（迁移 044）：本节点所属返工链的链根 task id。
+   * `null` = 原始节点（未经返工，或它自己就是链根）。
+   */
+  original_task_id?: string | null;
+  /** 返工闭环：第几次尝试，从 1 开始。`> 1` 时 DAG 画 `#N` 徽章。 */
+  iteration?: number;
+  /**
+   * 返工闭环：非 null 表示本节点已被该 id 的克隆取代，仅作审计留存。
+   *
+   * **这不是一个 status。** 一个 completed 节点被 supersede 之后 status
+   * 仍是 `completed`——它确实跑完过，只是不再被采信。所以 `TaskStatus`
+   * 没有新增取值，所有既有的 status switch / 颜色映射零改动。
+   */
+  superseded_by?: string | null;
+  /** 返工闭环：这次返工的理由，注入克隆节点 prompt 的 `[Rework Context]` 段。 */
+  rework_reason?: string | null;
+}
+
+/** 返工 defect 的来源通道，与迁移 044 的 CHECK 约束一一对应。 */
+export type DefectSource =
+  | "downstream_agent"
+  | "evaluator"
+  | "human"
+  | "merge_conflict"
+  | "verify_failure";
+
+export type DefectSeverity = "blocking" | "major" | "minor";
+
+export type DefectStatus = "open" | "accepted" | "rejected" | "resolved";
+
+/**
+ * 一条返工投诉。后端以 camelCase 下发（与 snake_case 的 `TaskInfo` 不同——
+ * `TaskInfo` 是历史遗留，新载荷统一 camelCase）。
+ */
+export interface DefectReport {
+  id: string;
+  missionId: string;
+  targetTaskId: string;
+  /** 人工通道为 null；agent 上报时是上报方的 task id。 */
+  reporterTaskId: string | null;
+  source: DefectSource;
+  severity: DefectSeverity;
+  artifactRef: string | null;
+  evidence: string;
+  description: string;
+  status: DefectStatus;
+  rejectionReason: string | null;
+  /** 被受理后，因它而生的那个克隆节点。 */
+  resolutionTaskId: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+/** `get_rework_summary` 的返回：用量 + 配置上限一并下发，省一次 config 拉取。 */
+export interface ReworkSummary {
+  wavesUsed: number;
+  budgetExhaustedAt: string | null;
+  openDefects: number;
+  totalDefects: number;
+  supersededTasks: number;
+  /** 活跃节点里最大的 iteration。 */
+  maxIteration: number;
+  maxWaves: number;
+  maxIterationsPerTask: number;
+  enabled: boolean;
+}
+
+export interface ExplorationCacheStats {
+  totalEntries: number;
+  toolMemos: number;
+  pitfalls: number;
+  envFacts: number;
+  totalHits: number;
+  bytesSaved: number;
+}
+
+export interface RequestReworkResponse {
+  defectId: string;
+  /** 命中去重时为 true，`defectId` 指向已存在的那条。 */
+  deduplicated: boolean;
+  wavesUsed: number;
+  maxWaves: number;
 }
 
 /** Explicit Merge Node v1：与后端 NodeKind 枚举对齐。 */
@@ -236,6 +319,29 @@ export interface ConfigResponse {
    * 例：`cargo check`、`npm run build`、`pnpm test`。
    */
   merge_verify_command: string;
+  /**
+   * 返工闭环（迁移 044）：下游发现上游有问题时，是否允许把上游节点连同已跑过
+   * 的下游一起克隆重跑。默认 **true**。
+   *
+   * 与 `enable_explicit_merge_node` 默认 false 的先例不同：merge node 是"改变
+   * DAG 形状"的可选特性，关掉后行为字节对等；返工闭环修的是已知的端到端交付
+   * 失败（下游只能绕开上游 bug，最终 0 commit 合入），默认关闭等于这套东西
+   * 全是死代码。风险由 `max_total_rework_waves` / `max_iterations_per_task`
+   * 双层预算兜住。
+   */
+  enable_rework_loop: boolean;
+  /** 单个 mission 允许的返工波次总数（断路器外层）。默认 5。 */
+  max_total_rework_waves: number;
+  /** 单个节点允许的最大尝试次数（断路器内层）。默认 3。 */
+  max_iterations_per_task: number;
+  /** evaluator 打分低于 quality threshold 时是否自动开 defect。默认 true。 */
+  rework_auto_trigger_evaluator: boolean;
+  /**
+   * 并行 agent 共享探查缓存：把只读探查工具的结果、shell 失败的坑、
+   * 构建/测试命令这类"全 mission 共享的事实"沉淀下来，避免每个 agent
+   * 各自把同一个代码库重新摸一遍。默认 true。
+   */
+  enable_exploration_cache: boolean;
 }
 
 export interface SetApiKeyRequest {
@@ -265,6 +371,16 @@ export interface UpdateConfigRequest {
   enable_explicit_merge_node?: boolean;
   /** Explicit Merge Node v1：全局 verify_command 默认值 */
   merge_verify_command?: string;
+  /** 返工闭环：总开关 */
+  enable_rework_loop?: boolean;
+  /** 返工闭环：mission 级波次预算（断路器外层） */
+  max_total_rework_waves?: number;
+  /** 返工闭环：单节点迭代上限（断路器内层） */
+  max_iterations_per_task?: number;
+  /** 返工闭环：evaluator 低分自动开 defect */
+  rework_auto_trigger_evaluator?: boolean;
+  /** 并行去重：共享探查缓存开关 */
+  enable_exploration_cache?: boolean;
 }
 
 export interface TestLlmConnectionRequest {
@@ -1174,6 +1290,12 @@ export const commands = {
 
   stopAgent: (agentId: string) => invoke<void>("stop_agent", { agentId }),
 
+  /**
+   * FM-09 FR-04.2: 取消 agent 并把它的 task 打回待调度，由 mission scheduler
+   * 在下个 tick 重新分配。返回被重置的 task_id（agent 没关联 task 时为 null）。
+   */
+  restartAgent: (agentId: string) => invoke<string | null>("restart_agent", { agentId }),
+
   getAgentEvents: (agentId: string) =>
     invoke<AgentEventRecord[]>("get_agent_events", { agentId }),
 
@@ -1378,6 +1500,37 @@ export const commands = {
 
   getAnomalies: (missionId?: string | null) =>
     invoke<Anomaly[]>("get_anomalies", { missionId }),
+
+  // ---------- 返工闭环 + 探查缓存（迁移 044/045）----------
+
+  /**
+   * 人工返工通道。只插一行 open defect —— 真正的展开发生在 scheduler
+   * poll 第 0 步，所以这个调用返回后 DAG 不会立刻变，要等一个 tick。
+   */
+  requestTaskRework: (payload: {
+    taskId: string;
+    description: string;
+    severity?: DefectSeverity;
+    evidence?: string;
+  }) => invoke<RequestReworkResponse>("request_task_rework", { payload }),
+
+  /** 二选一：给 taskId 查单节点，给 missionId 查全 mission。 */
+  listTaskDefects: (query: { missionId?: string; taskId?: string }) =>
+    invoke<DefectReport[]>("list_task_defects", { query }),
+
+  /** 否决一条 defect。**不消耗返工预算**，返回是否真的改动了状态。 */
+  dismissTaskDefect: (payload: { defectId: string; reason?: string }) =>
+    invoke<boolean>("dismiss_task_defect", { payload }),
+
+  getReworkSummary: (missionId: string) =>
+    invoke<ReworkSummary>("get_rework_summary", { missionId }),
+
+  getExplorationCacheStats: (missionId: string) =>
+    invoke<ExplorationCacheStats>("get_exploration_cache_stats", { missionId }),
+
+  /** 逃生阀：清空缓存，返回删除条数。 */
+  clearExplorationCache: (missionId: string) =>
+    invoke<number>("clear_exploration_cache", { missionId }),
 };
 
 // ---------- FM-13 lite types ----------

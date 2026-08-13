@@ -1,4 +1,5 @@
 import { memo, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { AgentEvent } from "../../../stores/agent-store";
 import styles from "./EventLine.module.css";
 
@@ -74,6 +75,7 @@ interface ToolUseLineProps {
 }
 
 export const ToolUseLine = memo(function ToolUseLine({ event }: ToolUseLineProps) {
+  const { t } = useTranslation("workspace");
   const [expanded, setExpanded] = useState(false);
   const meta = isToolUseMeta(event.meta) ? event.meta : null;
   const toolName = meta?.tool ?? extractToolNameFromContent(event.content) ?? "tool";
@@ -93,8 +95,8 @@ export const ToolUseLine = memo(function ToolUseLine({ event }: ToolUseLineProps
   }, [meta]);
 
   return (
-    <div className={styles.row}>
-      <span className={`${styles.icon} ${styles.iconAccent}`}>{icon}</span>
+    <div className={`${styles.row} ${styles.rowToolUse}`}>
+      <span className={`${styles.icon} ${styles.iconTool}`}>{icon}</span>
       <div className={styles.body}>
         <div className={styles.headLine}>
           <span className={styles.toolName}>{toolName}</span>
@@ -111,7 +113,7 @@ export const ToolUseLine = memo(function ToolUseLine({ event }: ToolUseLineProps
             type="button"
             onClick={() => setExpanded((v) => !v)}
           >
-            {expanded ? "Collapse" : "Show input"}
+            {expanded ? t("terminal.collapse") : t("terminal.showInput")}
           </button>
         )}
       </div>

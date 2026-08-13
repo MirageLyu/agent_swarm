@@ -67,16 +67,18 @@
   flex-shrink: 0;
 }
 
+/* FM-09 FR-05.3: DAG 与任务详情面板左右分栏（详情面板在右侧，280px）。
+   此前是 column，详情面板压在 DAG 底部形成一条横带，看依赖关系时要来回扫视。 */
 .contentSection {
   flex: 1;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   min-height: 0;
   overflow: hidden;
 }
 
 .dagSection {
-  flex: 3;
+  flex: 1;
   display: flex;
   flex-direction: column;
   min-height: 360px;

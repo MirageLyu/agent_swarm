@@ -62,3 +62,14 @@
   color: var(--color-text-tertiary);
   margin: 0;
 }
+
+/* 返工 defect 溯源线（迁移 044）。虚线 + 半透明，视觉权重明显低于正向依赖边：
+   它是叠加的元数据，不是图结构的一部分。`pointer-events: none` 让它不挡住
+   下面的节点点击——用户要点的是节点，线只是提示。 */
+.defectEdge {
+  pointer-events: none;
+}
+
+.defectEdge title {
+  pointer-events: auto;
+}

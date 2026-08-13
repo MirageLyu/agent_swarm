@@ -152,8 +152,11 @@ pub fn get_ready_tasks_for_mission(
     limit: i64,
 ) -> Result<Vec<ReadyTask>> {
     let mut stmt = conn.prepare(
+        // 返工平面：被 supersede 的节点即使残留 `ready` 状态也永不再派发。
+        // （克隆发生时 running 节点会被取消落 `cancelled`，但 ready 节点保持
+        //  原状态不变——`superseded_by` 是正交轴，见迁移 044 的设计说明。）
         "SELECT id, title, description, kind, merge_parents FROM tasks
-         WHERE mission_id = ?1 AND status = 'ready'
+         WHERE mission_id = ?1 AND status = 'ready' AND superseded_by IS NULL
          LIMIT ?2",
     )?;
     let tasks = stmt
@@ -276,10 +279,56 @@ pub fn advance_dependencies(conn: &Connection, completed_task_id: &str) -> Resul
     Ok(promoted)
 }
 
+/// 返工平面：`check_mission_terminal` 的门禁策略。
+///
+/// 拆成显式参数而非读全局 config，是因为 `queries` 层不依赖 `ConfigManager`；
+/// scheduler 在唯一调用点把 `AppConfig` 折算成本结构传进来。
+#[derive(Debug, Clone, Copy)]
+pub struct TerminalGateOptions {
+    /// 门槛 3：有 `failed` 节点且返工预算未耗尽时，是否自动为其开 defect 走返工，
+    /// 而不是直接把 mission 判 `failed`。
+    ///
+    /// **`Default` 取 false**：门槛 1/2 是纯正确性修复（旧数据下逐行等价），
+    /// 门槛 3 是策略变更，必须由调用方显式打开，避免"默认行为悄悄改了"。
+    pub auto_rework_failed: bool,
+    /// 返工波次预算上限；`waves_used >= budget` 视为耗尽，门槛 3 直接放行判 failed。
+    pub max_total_rework_waves: i64,
+}
+
+impl Default for TerminalGateOptions {
+    fn default() -> Self {
+        Self {
+            auto_rework_failed: false,
+            max_total_rework_waves: 5,
+        }
+    }
+}
+
 /// Check if a mission has reached terminal state.
 /// Returns Some("completed") or Some("failed") if terminal, None otherwise.
 /// Side effect: updates missions.status when terminal.
+///
+/// 默认门禁（见 [`TerminalGateOptions`]）。返工闭环下 scheduler 走
+/// [`check_mission_terminal_with`]。
 pub fn check_mission_terminal(conn: &Connection, mission_id: &str) -> Result<Option<String>> {
+    check_mission_terminal_with(conn, mission_id, TerminalGateOptions::default())
+}
+
+/// 带门禁参数的终态判定。返工平面引入三道门槛，逐条对应一类竞态：
+///
+/// - **门槛 1**：任何 `open` defect 未决 → 绝不宣布终态。原实现只要
+///   `completed == total` 就立刻锁 mission 并触发 frontier merge，defect 还在
+///   路上 mission 已经 merge 完了。
+/// - **门槛 2**：分子分母都只数活跃节点（`superseded_by IS NULL`）。否则被废弃的
+///   旧节点会永久占着分母，`completed == total` 再也不成立，mission 永挂。
+/// - **门槛 3**：有失败节点但返工预算还在 → 先自动开 defect，本 tick 返回 None，
+///   下 tick 由 scheduler 消费展开。预算耗尽或开不出 defect 才判 `failed`，
+///   保证不会无限循环、也不会永久挂起（AC-3）。
+pub fn check_mission_terminal_with(
+    conn: &Connection,
+    mission_id: &str,
+    opts: TerminalGateOptions,
+) -> Result<Option<String>> {
     let mission_status: String = conn.query_row(
         "SELECT status FROM missions WHERE id = ?1",
         [mission_id],
@@ -290,21 +339,18 @@ pub fn check_mission_terminal(conn: &Connection, mission_id: &str) -> Result<Opt
         return Ok(Some(mission_status));
     }
 
-    let total: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM tasks WHERE mission_id = ?1",
-        [mission_id],
-        |row| row.get(0),
-    )?;
-    if total == 0 {
+    // ---- 门槛 1：未决 defect 一票否决 ----
+    if count_open_defects(conn, mission_id)? > 0 {
         return Ok(None);
     }
 
-    let completed: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM tasks WHERE mission_id = ?1 AND status = 'completed'",
-        [mission_id],
-        |row| row.get(0),
-    )?;
-    if completed == total {
+    // ---- 门槛 2：只统计活跃节点 ----
+    let counts = count_active_tasks_by_status(conn, mission_id)?;
+    if counts.total == 0 {
+        return Ok(None);
+    }
+
+    if counts.completed == counts.total {
         conn.execute(
             "UPDATE missions SET status = 'completed', updated_at = datetime('now') WHERE id = ?1 AND status != 'completed'",
             [mission_id],
@@ -312,23 +358,17 @@ pub fn check_mission_terminal(conn: &Connection, mission_id: &str) -> Result<Opt
         return Ok(Some("completed".to_string()));
     }
 
-    let running: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM tasks WHERE mission_id = ?1 AND status = 'running'",
-        [mission_id],
-        |row| row.get(0),
-    )?;
-    let ready: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM tasks WHERE mission_id = ?1 AND status = 'ready'",
-        [mission_id],
-        |row| row.get(0),
-    )?;
-    let failed_or_cancelled: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM tasks WHERE mission_id = ?1 AND status IN ('failed', 'cancelled')",
-        [mission_id],
-        |row| row.get(0),
-    )?;
-
-    if failed_or_cancelled > 0 && running == 0 && ready == 0 {
+    // 注意条件是 `running == 0 && ready == 0`，**不含 pending**：失败节点的下游
+    // 会永远停在 pending（依赖永不 completed），把 pending 计进来会让 mission
+    // 永挂。这与改造前的判定完全一致，只是分母换成了活跃节点。
+    if counts.failed_or_cancelled > 0 && counts.running == 0 && counts.ready == 0 {
+        // ---- 门槛 3：失败节点先给一次返工机会 ----
+        if opts.auto_rework_failed
+            && !is_rework_budget_exhausted(conn, mission_id, opts.max_total_rework_waves)?
+            && ensure_auto_defects_for_failed(conn, mission_id)? > 0
+        {
+            return Ok(None);
+        }
         conn.execute(
             "UPDATE missions SET status = 'failed', updated_at = datetime('now') WHERE id = ?1 AND status != 'failed'",
             [mission_id],
@@ -337,6 +377,45 @@ pub fn check_mission_terminal(conn: &Connection, mission_id: &str) -> Result<Opt
     }
 
     Ok(None)
+}
+
+/// 活跃任务（`superseded_by IS NULL`）的状态分布。一次扫表算齐，
+/// 替代原来 4 条独立 COUNT —— 顺带消除了"4 次查询之间状态漂移"的窗口。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ActiveTaskCounts {
+    pub total: i64,
+    pub completed: i64,
+    pub failed_or_cancelled: i64,
+    pub running: i64,
+    pub ready: i64,
+    pub pending: i64,
+}
+
+pub fn count_active_tasks_by_status(
+    conn: &Connection,
+    mission_id: &str,
+) -> Result<ActiveTaskCounts> {
+    let counts = conn.query_row(
+        "SELECT COUNT(*),
+                COALESCE(SUM(status = 'completed'), 0),
+                COALESCE(SUM(status IN ('failed', 'cancelled')), 0),
+                COALESCE(SUM(status = 'running'), 0),
+                COALESCE(SUM(status = 'ready'), 0),
+                COALESCE(SUM(status = 'pending'), 0)
+         FROM tasks WHERE mission_id = ?1 AND superseded_by IS NULL",
+        [mission_id],
+        |row| {
+            Ok(ActiveTaskCounts {
+                total: row.get(0)?,
+                completed: row.get(1)?,
+                failed_or_cancelled: row.get(2)?,
+                running: row.get(3)?,
+                ready: row.get(4)?,
+                pending: row.get(5)?,
+            })
+        },
+    )?;
+    Ok(counts)
 }
 
 /// 全局口径：当前所有 mission 下处于 `running` 状态的 agent 总数（监控 / dashboard 用）。
@@ -528,14 +607,23 @@ pub fn get_frontier_completed_tasks(
     mission_id: &str,
 ) -> Result<Vec<(String, String, String)>> {
     let mut stmt = conn.prepare(
+        // 返工平面（迁移 044）：两条 `superseded_by IS NULL` 必须成对出现，否则不自洽。
+        //   1. `t.superseded_by IS NULL` —— 被废弃版本的 commit 永不进入 main。
+        //   2. `ts.superseded_by IS NULL` —— 被废弃的 successor 不算"有已完成后继"，
+        //      否则整条旧链被 supersede 后，链尾旧节点会把链首旧节点挡在 frontier 外，
+        //      而链首自己也因条件 1 被排除，导致该分支整体从 frontier 消失。
+        // 旧 mission 所有行 `superseded_by` 恒为 NULL，结果逐行等价（见 AC-8）。
         "SELECT t.id, t.assigned_agent_id, COALESCE(t.completed_at, datetime('now'))
          FROM tasks t
          WHERE t.mission_id = ?1
            AND t.status = 'completed'
+           AND t.superseded_by IS NULL
            AND NOT EXISTS (
              SELECT 1 FROM task_dependencies td
              JOIN tasks ts ON ts.id = td.task_id
-             WHERE td.depends_on = t.id AND ts.status = 'completed'
+             WHERE td.depends_on = t.id
+               AND ts.status = 'completed'
+               AND ts.superseded_by IS NULL
            )
          ORDER BY t.completed_at ASC, t.id ASC",
     )?;
@@ -1190,6 +1278,55 @@ pub fn reset_orphaned_running_tasks(conn: &Connection, mission_id: &str) -> Resu
     Ok(rows as u64)
 }
 
+/// FM-09 FR-04.2 (Kill + Restart)：把单个 agent 的任务打回可重新调度状态。
+///
+/// 与 `reset_failed_tasks` 的差别是作用域——这里只动一个 agent 对应的那条 task，
+/// 且不要求 task 当前处于 failed/cancelled（用户是在 agent **还在跑** 的时候点的
+/// Kill + Restart，此刻 task 通常是 running）。
+///
+/// 依赖没满足时留在 `pending`，由 scheduler 在上游完成后照常提升为 ready；
+/// 直接写 ready 会绕过依赖门禁。
+///
+/// 返回被重置的 task_id；agent 没有关联 task 时返回 None。
+pub fn reset_task_for_agent(conn: &Connection, agent_id: &str) -> Result<Option<String>> {
+    let task_id: Option<String> = conn
+        .query_row(
+            "SELECT task_id FROM agents WHERE id = ?1",
+            params![agent_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten();
+
+    let Some(tid) = task_id else {
+        return Ok(None);
+    };
+
+    conn.execute(
+        "UPDATE tasks SET status = 'pending', assigned_agent_id = NULL, completed_at = NULL,
+                          last_error = NULL, last_failed_at = NULL
+         WHERE id = ?1",
+        params![tid],
+    )?;
+
+    let unmet: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM task_dependencies td
+         JOIN tasks t ON t.id = td.depends_on
+         WHERE td.task_id = ?1 AND t.status != 'completed'",
+        params![tid],
+        |row| row.get(0),
+    )?;
+
+    if unmet == 0 {
+        conn.execute(
+            "UPDATE tasks SET status = 'ready' WHERE id = ?1 AND status = 'pending'",
+            params![tid],
+        )?;
+    }
+
+    Ok(Some(tid))
+}
+
 // ---- FM-11: Evaluator reviews & annotations ----
 
 pub fn insert_evaluator_review(
@@ -1400,6 +1537,35 @@ pub fn mark_task_needs_revision(conn: &Connection, task_id: &str) -> Result<()> 
         params![task_id],
     )?;
     Ok(())
+}
+
+/// 记录任务实际改动的文件清单（JSON 数组）。
+///
+/// `tasks.actual_files_modified` 从迁移 018 起就存在，但一直没有写入方——
+/// 返工闭环需要它做两件事：merge 冲突归因（谁先落地了这个文件），以及
+/// 给返工 agent 的 `[Rework Context]` 列出上一轮碰过哪些文件。
+pub fn save_task_modified_files(conn: &Connection, task_id: &str, files: &[String]) -> Result<()> {
+    let json = serde_json::to_string(files).unwrap_or_else(|_| "[]".to_string());
+    conn.execute(
+        "UPDATE tasks SET actual_files_modified = ?2 WHERE id = ?1",
+        params![task_id, json],
+    )?;
+    Ok(())
+}
+
+/// 读回 [`save_task_modified_files`] 写入的清单。解析失败按空处理——
+/// 归因是尽力而为的启发，坏数据不该让 merge 流程报错。
+pub fn get_task_modified_files(conn: &Connection, task_id: &str) -> Result<Vec<String>> {
+    let json: Option<String> = conn
+        .query_row(
+            "SELECT actual_files_modified FROM tasks WHERE id = ?1",
+            params![task_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(json
+        .and_then(|j| serde_json::from_str::<Vec<String>>(&j).ok())
+        .unwrap_or_default())
 }
 
 // =====================================================================
@@ -3163,6 +3329,974 @@ pub fn mark_mission_delivery_stale(conn: &Connection, mission_id: &str) -> Resul
     Ok(rows > 0)
 }
 
+// ============================================================================
+// 返工平面（迁移 044）—— defect 上报 / rework wave 记账 / DAG 不变式校验
+//
+// 设计要点见 `migrations.rs::044_rework_plane`。这一层只提供原语，
+// 展开算法本身在 `agent/rework.rs`，四路触发的分派在 `agent/scheduler.rs`。
+// ============================================================================
+
+/// 一条缺陷上报。四路触发（下游 agent / evaluator / 人工 UI / merge 冲突与
+/// verify 失败）产出的都是同一种行，由 scheduler poll 统一消费。
+///
+/// `Serialize` 是给 IPC 直接下发前端的 defect 面板用的，字段名走 camelCase
+/// 与项目内其它 IPC 载荷一致。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefectReport {
+    pub id: String,
+    pub mission_id: String,
+    pub target_task_id: String,
+    pub reporter_task_id: Option<String>,
+    pub source: String,
+    pub severity: String,
+    pub artifact_ref: Option<String>,
+    pub evidence: String,
+    pub description: String,
+    pub status: String,
+    pub rejection_reason: Option<String>,
+    pub resolution_task_id: Option<String>,
+    pub created_at: String,
+    pub resolved_at: Option<String>,
+}
+
+/// 插入参数。字段多且同为字符串，用具名结构体而非 10 个位置参数，
+/// 避免调用方把 `target` 和 `reporter` 写反这种编译期抓不到的错。
+#[derive(Debug, Clone)]
+pub struct NewDefectReport<'a> {
+    pub id: &'a str,
+    pub mission_id: &'a str,
+    pub target_task_id: &'a str,
+    pub reporter_task_id: Option<&'a str>,
+    pub source: &'a str,
+    pub severity: &'a str,
+    pub artifact_ref: Option<&'a str>,
+    pub evidence: &'a str,
+    pub description: &'a str,
+}
+
+const DEFECT_COLUMNS: &str = "id, mission_id, target_task_id, reporter_task_id, source, severity, \
+     artifact_ref, evidence, description, status, rejection_reason, \
+     resolution_task_id, created_at, resolved_at";
+
+fn map_defect_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DefectReport> {
+    Ok(DefectReport {
+        id: row.get(0)?,
+        mission_id: row.get(1)?,
+        target_task_id: row.get(2)?,
+        reporter_task_id: row.get(3)?,
+        source: row.get(4)?,
+        severity: row.get(5)?,
+        artifact_ref: row.get(6)?,
+        evidence: row.get(7)?,
+        description: row.get(8)?,
+        status: row.get(9)?,
+        rejection_reason: row.get(10)?,
+        resolution_task_id: row.get(11)?,
+        created_at: row.get(12)?,
+        resolved_at: row.get(13)?,
+    })
+}
+
+pub fn insert_defect_report(conn: &Connection, new: &NewDefectReport<'_>) -> Result<()> {
+    conn.execute(
+        "INSERT INTO task_defect_reports
+         (id, mission_id, target_task_id, reporter_task_id, source, severity,
+          artifact_ref, evidence, description)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            new.id,
+            new.mission_id,
+            new.target_task_id,
+            new.reporter_task_id,
+            new.source,
+            new.severity,
+            new.artifact_ref,
+            new.evidence,
+            new.description,
+        ],
+    )?;
+    Ok(())
+}
+
+/// 描述归一化：小写 + 折叠空白。用于 `report_upstream_defect` 的去重判断 ——
+/// 同一个 agent 反复抱怨同一件事不应该反复消耗返工预算。
+pub fn normalize_defect_description(description: &str) -> String {
+    description
+        .split_whitespace()
+        .map(|w| w.to_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 查找语义重复的未决 defect。匹配口径：同 target + 同 reporter + 归一化描述相同。
+/// 归一化在 Rust 侧做（SQL 的 `lower()` 不折叠空白），未决集通常只有个位数行。
+pub fn find_duplicate_open_defect(
+    conn: &Connection,
+    target_task_id: &str,
+    reporter_task_id: Option<&str>,
+    description: &str,
+) -> Result<Option<DefectReport>> {
+    let wanted = normalize_defect_description(description);
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {DEFECT_COLUMNS} FROM task_defect_reports
+         WHERE target_task_id = ?1 AND status = 'open'
+         ORDER BY created_at ASC"
+    ))?;
+    let rows = stmt
+        .query_map(params![target_task_id], map_defect_row)?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows.into_iter().find(|d| {
+        d.reporter_task_id.as_deref() == reporter_task_id
+            && normalize_defect_description(&d.description) == wanted
+    }))
+}
+
+/// scheduler poll 第 0 步消费的队列：按 `created_at` 升序，保证展开顺序确定。
+pub fn list_open_defects(conn: &Connection, mission_id: &str) -> Result<Vec<DefectReport>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {DEFECT_COLUMNS} FROM task_defect_reports
+         WHERE mission_id = ?1 AND status = 'open'
+         ORDER BY created_at ASC, id ASC"
+    ))?;
+    let rows = stmt
+        .query_map(params![mission_id], map_defect_row)?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// UI 用：mission 下全部 defect（含已决），新的在前。
+pub fn list_defects_for_mission(conn: &Connection, mission_id: &str) -> Result<Vec<DefectReport>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {DEFECT_COLUMNS} FROM task_defect_reports
+         WHERE mission_id = ?1
+         ORDER BY created_at DESC, id DESC"
+    ))?;
+    let rows = stmt
+        .query_map(params![mission_id], map_defect_row)?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// UI 用：某个任务身上的全部 defect（含已决），新的在前。
+pub fn list_defects_for_task(conn: &Connection, task_id: &str) -> Result<Vec<DefectReport>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {DEFECT_COLUMNS} FROM task_defect_reports
+         WHERE target_task_id = ?1
+         ORDER BY created_at DESC, id DESC"
+    ))?;
+    let rows = stmt
+        .query_map(params![task_id], map_defect_row)?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// 促成某个克隆节点诞生的那条 defect。
+///
+/// 只有**根克隆**能查到——级联下来的后代没有各自的 defect，它们被重跑纯粹是
+/// 因为上游换了版本。给返工 prompt 注入原始 evidence 时要靠它。
+pub fn get_defect_resolved_by_task(
+    conn: &Connection,
+    task_id: &str,
+) -> Result<Option<DefectReport>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {DEFECT_COLUMNS} FROM task_defect_reports
+         WHERE resolution_task_id = ?1
+         ORDER BY created_at ASC, id ASC
+         LIMIT 1"
+    ))?;
+    stmt.query_row(params![task_id], map_defect_row)
+        .optional()
+        .map_err(Into::into)
+}
+
+pub fn get_defect_report(conn: &Connection, defect_id: &str) -> Result<Option<DefectReport>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {DEFECT_COLUMNS} FROM task_defect_reports WHERE id = ?1"
+    ))?;
+    stmt.query_row(params![defect_id], map_defect_row)
+        .optional()
+        .map_err(Into::into)
+}
+
+pub fn count_open_defects(conn: &Connection, mission_id: &str) -> Result<i64> {
+    let count = conn.query_row(
+        "SELECT COUNT(*) FROM task_defect_reports WHERE mission_id = ?1 AND status = 'open'",
+        [mission_id],
+        |row| row.get(0),
+    )?;
+    Ok(count)
+}
+
+/// 展开成功：defect 转 `accepted`，指向本波的根克隆节点。
+/// 只对 `open` 行生效（`AND status = 'open'`），重复调用是空操作。
+pub fn accept_defect(conn: &Connection, defect_id: &str, resolution_task_id: &str) -> Result<bool> {
+    let rows = conn.execute(
+        "UPDATE task_defect_reports
+         SET status = 'accepted', resolution_task_id = ?2, resolved_at = datetime('now')
+         WHERE id = ?1 AND status = 'open'",
+        params![defect_id, resolution_task_id],
+    )?;
+    Ok(rows > 0)
+}
+
+/// 否决：准入不通过（minor / target 已被 supersede / 预算耗尽）或人工 dismiss。
+/// **不消耗返工预算**（AC-7）。
+pub fn reject_defect(conn: &Connection, defect_id: &str, reason: &str) -> Result<bool> {
+    let rows = conn.execute(
+        "UPDATE task_defect_reports
+         SET status = 'rejected', rejection_reason = ?2, resolved_at = datetime('now')
+         WHERE id = ?1 AND status = 'open'",
+        params![defect_id, reason],
+    )?;
+    Ok(rows > 0)
+}
+
+/// 返工节点跑完后把对应 defect 收尾。
+pub fn resolve_defect(conn: &Connection, defect_id: &str) -> Result<bool> {
+    let rows = conn.execute(
+        "UPDATE task_defect_reports
+         SET status = 'resolved', resolved_at = datetime('now')
+         WHERE id = ?1 AND status IN ('open', 'accepted')",
+        params![defect_id],
+    )?;
+    Ok(rows > 0)
+}
+
+/// 门槛 3 的实现：给每个"活跃且 failed、且没有未决 defect"的任务自动开一条
+/// `verify_failure` defect。返回新开的条数。
+///
+/// 幂等靠"该 target 已有 open defect 就跳过"保证；`accepted` 的不算——那一波
+/// 已经展开过了，旧节点此时应已被 supersede，不会再被这里扫到。
+pub fn ensure_auto_defects_for_failed(conn: &Connection, mission_id: &str) -> Result<usize> {
+    let mut stmt = conn.prepare(
+        "SELECT id, COALESCE(last_error, '') FROM tasks
+         WHERE mission_id = ?1
+           AND superseded_by IS NULL
+           AND status IN ('failed', 'cancelled')
+           AND NOT EXISTS (
+             SELECT 1 FROM task_defect_reports d
+             WHERE d.target_task_id = tasks.id AND d.status = 'open'
+           )
+         ORDER BY id ASC",
+    )?;
+    let failed: Vec<(String, String)> = stmt
+        .query_map(params![mission_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    let mut created = 0usize;
+    for (task_id, last_error) in failed {
+        let evidence = if last_error.is_empty() {
+            "Task terminated without a recorded error.".to_string()
+        } else {
+            last_error
+        };
+        insert_defect_report(
+            conn,
+            &NewDefectReport {
+                id: &format!("dfct-{task_id}-auto"),
+                mission_id,
+                target_task_id: &task_id,
+                reporter_task_id: None,
+                source: "verify_failure",
+                severity: "blocking",
+                artifact_ref: None,
+                evidence: &evidence,
+                description: "Task failed; scheduled for rework.",
+            },
+        )?;
+        created += 1;
+    }
+    Ok(created)
+}
+
+// ---------------------------------------------------------------------------
+// rework wave 记账与预算
+// ---------------------------------------------------------------------------
+
+/// 一次展开 = 一个 wave = 一个预算单位。
+#[derive(Debug, Clone)]
+pub struct ReworkWaveRow {
+    pub id: String,
+    pub mission_id: String,
+    pub defect_id: String,
+    pub root_task_id: String,
+    pub cloned_task_ids: Vec<String>,
+    pub superseded_task_ids: Vec<String>,
+    pub created_at: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn insert_rework_wave(
+    conn: &Connection,
+    id: &str,
+    mission_id: &str,
+    defect_id: &str,
+    root_task_id: &str,
+    cloned_task_ids: &[String],
+    superseded_task_ids: &[String],
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO rework_waves
+         (id, mission_id, defect_id, root_task_id, cloned_task_ids, superseded_task_ids)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            id,
+            mission_id,
+            defect_id,
+            root_task_id,
+            serde_json::to_string(cloned_task_ids)?,
+            serde_json::to_string(superseded_task_ids)?,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn list_rework_waves(conn: &Connection, mission_id: &str) -> Result<Vec<ReworkWaveRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, mission_id, defect_id, root_task_id, cloned_task_ids,
+                superseded_task_ids, created_at
+         FROM rework_waves WHERE mission_id = ?1 ORDER BY created_at ASC, id ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![mission_id], |row| {
+            let cloned: String = row.get(4)?;
+            let superseded: String = row.get(5)?;
+            Ok(ReworkWaveRow {
+                id: row.get(0)?,
+                mission_id: row.get(1)?,
+                defect_id: row.get(2)?,
+                root_task_id: row.get(3)?,
+                cloned_task_ids: serde_json::from_str(&cloned).unwrap_or_default(),
+                superseded_task_ids: serde_json::from_str(&superseded).unwrap_or_default(),
+                created_at: row.get(6)?,
+            })
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+pub fn get_mission_rework_waves_used(conn: &Connection, mission_id: &str) -> Result<i64> {
+    let used = conn.query_row(
+        "SELECT rework_waves_used FROM missions WHERE id = ?1",
+        [mission_id],
+        |row| row.get(0),
+    )?;
+    Ok(used)
+}
+
+/// 预算 +1，返回递增后的值。与展开在同一事务内，保证记账与建节点原子。
+pub fn increment_mission_rework_waves(conn: &Connection, mission_id: &str) -> Result<i64> {
+    conn.execute(
+        "UPDATE missions SET rework_waves_used = rework_waves_used + 1,
+                             updated_at = datetime('now')
+         WHERE id = ?1",
+        [mission_id],
+    )?;
+    get_mission_rework_waves_used(conn, mission_id)
+}
+
+/// 断路器：预算耗尽则打时间戳（幂等，只打第一次）。
+pub fn mark_rework_budget_exhausted(conn: &Connection, mission_id: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE missions SET rework_budget_exhausted_at = datetime('now')
+         WHERE id = ?1 AND rework_budget_exhausted_at IS NULL",
+        [mission_id],
+    )?;
+    Ok(())
+}
+
+pub fn is_rework_budget_exhausted(
+    conn: &Connection,
+    mission_id: &str,
+    max_total_waves: i64,
+) -> Result<bool> {
+    let (used, exhausted_at): (i64, Option<String>) = conn.query_row(
+        "SELECT rework_waves_used, rework_budget_exhausted_at FROM missions WHERE id = ?1",
+        [mission_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(exhausted_at.is_some() || used >= max_total_waves)
+}
+
+/// UI / IPC 用的返工概览。
+#[derive(Debug, Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReworkSummary {
+    pub waves_used: i64,
+    pub budget_exhausted_at: Option<String>,
+    pub open_defects: i64,
+    pub total_defects: i64,
+    pub superseded_tasks: i64,
+    /// 活跃节点里最大的 `iteration`，供前端提示"已经返工到第 N 代"。
+    pub max_iteration: i64,
+}
+
+pub fn get_rework_summary(conn: &Connection, mission_id: &str) -> Result<ReworkSummary> {
+    let (waves_used, budget_exhausted_at): (i64, Option<String>) = conn.query_row(
+        "SELECT rework_waves_used, rework_budget_exhausted_at FROM missions WHERE id = ?1",
+        [mission_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let (open_defects, total_defects): (i64, i64) = conn.query_row(
+        "SELECT COALESCE(SUM(status = 'open'), 0), COUNT(*)
+         FROM task_defect_reports WHERE mission_id = ?1",
+        [mission_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let (superseded_tasks, max_iteration): (i64, i64) = conn.query_row(
+        "SELECT COALESCE(SUM(superseded_by IS NOT NULL), 0),
+                COALESCE(MAX(CASE WHEN superseded_by IS NULL THEN iteration END), 1)
+         FROM tasks WHERE mission_id = ?1",
+        [mission_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(ReworkSummary {
+        waves_used,
+        budget_exhausted_at,
+        open_defects,
+        total_defects,
+        superseded_tasks,
+        max_iteration,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 任务返工元数据
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct TaskReworkMeta {
+    pub task_id: String,
+    /// NULL = 原始节点；否则指向返工链的链根（**不随代数变化**）。
+    pub original_task_id: Option<String>,
+    pub iteration: i64,
+    pub superseded_by: Option<String>,
+    pub rework_reason: Option<String>,
+    /// 准入需要它来守 I5（`pending` 节点不该被 supersede）。放在这里而不是让
+    /// 调用方再查一次：准入是单事务里的热路径，两次 query_row 拿同一行没有意义。
+    pub status: String,
+}
+
+pub fn get_task_rework_meta(conn: &Connection, task_id: &str) -> Result<Option<TaskReworkMeta>> {
+    conn.query_row(
+        "SELECT id, original_task_id, iteration, superseded_by, rework_reason, status
+         FROM tasks WHERE id = ?1",
+        [task_id],
+        |row| {
+            Ok(TaskReworkMeta {
+                task_id: row.get(0)?,
+                original_task_id: row.get(1)?,
+                iteration: row.get(2)?,
+                superseded_by: row.get(3)?,
+                rework_reason: row.get(4)?,
+                status: row.get(5)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+/// 上一代节点的执行痕迹：被 `task_id` 取代的那个节点做了什么、改了哪些文件。
+///
+/// 返工 prompt 靠它回答"上一轮已经试过什么"。postmortem §6.4 记的正是反面：
+/// 每次 retry 都从零重学，于是同一条死路被走三遍。
+pub struct PreviousAttempt {
+    pub task_id: String,
+    pub status: String,
+    pub completion_summary: Option<String>,
+    pub last_error: Option<String>,
+    pub files_modified: Vec<String>,
+}
+
+pub fn get_previous_attempt(conn: &Connection, task_id: &str) -> Result<Option<PreviousAttempt>> {
+    let row = conn
+        .query_row(
+            "SELECT id, status, completion_summary, last_error, actual_files_modified
+             FROM tasks WHERE superseded_by = ?1",
+            [task_id],
+            |row| {
+                let files_json: Option<String> = row.get(4)?;
+                Ok(PreviousAttempt {
+                    task_id: row.get(0)?,
+                    status: row.get(1)?,
+                    completion_summary: row.get(2)?,
+                    last_error: row.get(3)?,
+                    // 解析失败按空处理：prompt 少一行远好过整段上下文构建失败。
+                    files_modified: files_json
+                        .and_then(|s| serde_json::from_str(&s).ok())
+                        .unwrap_or_default(),
+                })
+            },
+        )
+        .optional()?;
+    Ok(row)
+}
+
+/// I1：`superseded_by` 单向不可逆。SQL 里用 `AND superseded_by IS NULL` 把它变成
+/// 结构性保证 —— 重复调用或试图改指返回 `false`，而不是静默覆盖。
+pub fn mark_task_superseded(conn: &Connection, task_id: &str, superseded_by: &str) -> Result<bool> {
+    let rows = conn.execute(
+        "UPDATE tasks SET superseded_by = ?2 WHERE id = ?1 AND superseded_by IS NULL",
+        params![task_id, superseded_by],
+    )?;
+    Ok(rows > 0)
+}
+
+/// 沿 `task_dependencies` 取活跃直接下游（`depends_on = task_id`）。
+/// cascade BFS 只走活跃节点：被 supersede 的旧下游已经不在权威链上。
+pub fn get_active_downstream_task_ids(conn: &Connection, task_id: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT td.task_id FROM task_dependencies td
+         JOIN tasks t ON t.id = td.task_id
+         WHERE td.depends_on = ?1 AND t.superseded_by IS NULL
+         ORDER BY td.task_id ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![task_id], |row| row.get(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// `task_id` 的全部祖先（传递闭包，不含自身），用于校验"只能投诉真正的上游"。
+///
+/// 递归 CTE 在这里是安全的：DAG 无环由 [`assert_acyclic`] 在每个写入点守住。
+/// 但工具层的输入来自 LLM，不能假定 DB 一定干净——`depth < 256` 是防御性上限，
+/// 万一有环也只是返回一个截断的集合，而不是让 SQLite 无限展开把内存吃光。
+pub fn get_ancestor_task_ids(conn: &Connection, task_id: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "WITH RECURSIVE ancestors(id, depth) AS (
+            SELECT td.depends_on, 1 FROM task_dependencies td WHERE td.task_id = ?1
+            UNION
+            SELECT td.depends_on, a.depth + 1
+            FROM task_dependencies td
+            JOIN ancestors a ON a.id = td.task_id
+            WHERE a.depth < 256
+        )
+        SELECT DISTINCT id FROM ancestors ORDER BY id ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![task_id], |row| row.get(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+// ---------------------------------------------------------------------------
+// DAG 不变式
+// ---------------------------------------------------------------------------
+
+/// I2 / 既有隐患：mission 的依赖图必须无环。
+///
+/// Kahn 拓扑排序，纯内存（mission 通常 <200 节点，开销可忽略）。
+/// 被 `set_task_dependencies`（补上原先缺失的环检测）和 `expand_rework_wave`
+/// 共用：事务内先写后校验，失败回滚。
+///
+/// 覆盖 mission 下**全部**任务（含已废弃的）—— 废弃节点的边仍在表里，
+/// 而 `dag-layout.ts` 与多处递归 CTE 都会遍历它们，检查口径必须一致。
+pub fn find_dependency_cycle(conn: &Connection, mission_id: &str) -> Result<Option<Vec<String>>> {
+    let mut stmt = conn.prepare("SELECT id FROM tasks WHERE mission_id = ?1")?;
+    let nodes: Vec<String> = stmt
+        .query_map(params![mission_id], |row| row.get(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    let node_set: std::collections::HashSet<&str> = nodes.iter().map(String::as_str).collect();
+
+    // 只取两端都在本 mission 内的边（跨 mission 边不应存在，但真有也不该在这里炸）。
+    let mut stmt = conn.prepare(
+        "SELECT td.depends_on, td.task_id FROM task_dependencies td
+         JOIN tasks t ON t.id = td.task_id
+         WHERE t.mission_id = ?1",
+    )?;
+    let edges: Vec<(String, String)> = stmt
+        .query_map(params![mission_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    let mut adj: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
+    let mut indegree: std::collections::HashMap<&str, usize> =
+        nodes.iter().map(|n| (n.as_str(), 0usize)).collect();
+    for (from, to) in &edges {
+        if !node_set.contains(from.as_str()) || !node_set.contains(to.as_str()) {
+            continue;
+        }
+        adj.entry(from.as_str()).or_default().push(to.as_str());
+        *indegree.entry(to.as_str()).or_insert(0) += 1;
+    }
+
+    let mut queue: std::collections::VecDeque<&str> = indegree
+        .iter()
+        .filter(|(_, &d)| d == 0)
+        .map(|(&n, _)| n)
+        .collect();
+    let mut visited = 0usize;
+    while let Some(n) = queue.pop_front() {
+        visited += 1;
+        for &next in adj.get(n).map(Vec::as_slice).unwrap_or(&[]) {
+            let d = indegree.get_mut(next).expect("edge target is a known node");
+            *d -= 1;
+            if *d == 0 {
+                queue.push_back(next);
+            }
+        }
+    }
+
+    if visited == nodes.len() {
+        return Ok(None);
+    }
+    // 剩下 indegree > 0 的节点全部处在环上或环的下游，返回它们供报错定位。
+    let mut remaining: Vec<String> = indegree
+        .iter()
+        .filter(|(_, &d)| d > 0)
+        .map(|(&n, _)| n.to_string())
+        .collect();
+    remaining.sort();
+    Ok(Some(remaining))
+}
+
+pub fn assert_acyclic(conn: &Connection, mission_id: &str) -> Result<()> {
+    if let Some(cycle) = find_dependency_cycle(conn, mission_id)? {
+        anyhow::bail!(
+            "task dependency cycle detected in mission {mission_id}: {}",
+            cycle.join(" -> ")
+        );
+    }
+    Ok(())
+}
+
+/// I4：不存在"活跃节点依赖已废弃节点"。返回违规边 `(task_id, depends_on)`。
+///
+/// 这条不变式是 `advance_dependencies` 保持不动的前提：若一个活跃的 `pending`
+/// 节点还指着被 supersede 的旧父，而旧父 `status = 'completed'`，它会被立刻
+/// 提升并消费过期产物。所以 `expand_rework_wave` 必须把**未克隆的活跃下游**的
+/// 边也一并 remap 到克隆节点。
+pub fn find_stale_dependency_edges(
+    conn: &Connection,
+    mission_id: &str,
+) -> Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT td.task_id, td.depends_on
+         FROM task_dependencies td
+         JOIN tasks t ON t.id = td.task_id
+         JOIN tasks dep ON dep.id = td.depends_on
+         WHERE t.mission_id = ?1
+           AND t.superseded_by IS NULL
+           AND dep.superseded_by IS NOT NULL
+         ORDER BY td.task_id ASC, td.depends_on ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![mission_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// I3：每个返工链（按链根分组）内 `superseded_by IS NULL` 的恰好 1 个。
+/// 返回违规的链根 id 及其活跃节点数。
+pub fn find_rework_chain_violations(
+    conn: &Connection,
+    mission_id: &str,
+) -> Result<Vec<(String, i64)>> {
+    let mut stmt = conn.prepare(
+        // COALESCE(original_task_id, id) = 链根：原始节点自己就是链根。
+        "SELECT COALESCE(original_task_id, id) AS chain_root,
+                COALESCE(SUM(superseded_by IS NULL), 0) AS active_count
+         FROM tasks WHERE mission_id = ?1
+         GROUP BY chain_root
+         HAVING active_count != 1
+         ORDER BY chain_root ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![mission_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// 展开事务结束前的总校验（I2 / I3 / I4）。
+/// 在 release 构建下也跑 —— 这是数据完整性而非断言调试，代价是三条索引扫描。
+pub fn assert_rework_invariants(conn: &Connection, mission_id: &str) -> Result<()> {
+    assert_acyclic(conn, mission_id)?;
+
+    let stale = find_stale_dependency_edges(conn, mission_id)?;
+    if !stale.is_empty() {
+        anyhow::bail!(
+            "I4 violated in mission {mission_id}: active tasks depend on superseded ones: {}",
+            stale
+                .iter()
+                .map(|(t, d)| format!("{t}->{d}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+
+    let chains = find_rework_chain_violations(conn, mission_id)?;
+    if !chains.is_empty() {
+        anyhow::bail!(
+            "I3 violated in mission {mission_id}: rework chains without exactly one active node: {}",
+            chains
+                .iter()
+                .map(|(r, c)| format!("{r}({c} active)"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+
+    Ok(())
+}
+
+// =====================================================================
+// 迁移 045：mission 级共享探查缓存
+//
+// 解决的是 postmortem §6.4 那个具体现象：tester#1/#2/#3 依次撞同一个
+// `internal` 可见性编译错误，每次 retry 从零重学。缓存让第一个撞上的
+// agent 把结论沉淀下来，后来者从 prompt 直接看到。
+//
+// 三种 kind 的失效语义**不同**，这是设计的关键：
+//   - `tool_memo`：绑 `base_commit`。主分支一推进，key 里的 commit 就对不上，
+//     旧条目自然失配。它缓存的是代码快照，代码变了就必须失效。
+//   - `pitfall` / `env_fact`：`base_commit` 恒为空串。它们描述的是**环境**
+//     （工具链版本、构建命令、某个命令为什么会失败），不随 commit 变化。
+// =====================================================================
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExplorationCacheEntry {
+    pub id: String,
+    pub mission_id: String,
+    pub kind: String,
+    pub cache_key: String,
+    pub base_commit: String,
+    pub tool_name: Option<String>,
+    pub payload: String,
+    pub digest: String,
+    pub producer_task_id: Option<String>,
+    pub hit_count: i64,
+    pub bytes_saved: i64,
+    pub created_at: String,
+    pub last_hit_at: Option<String>,
+}
+
+/// LRU 上限。超过后按 `hit_count ASC, created_at ASC` 淘汰——
+/// 没人用过的老条目先走，被反复命中的经验留下。
+pub const EXPLORATION_CACHE_MAX_ENTRIES: i64 = 2000;
+
+fn row_to_cache_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<ExplorationCacheEntry> {
+    Ok(ExplorationCacheEntry {
+        id: row.get(0)?,
+        mission_id: row.get(1)?,
+        kind: row.get(2)?,
+        cache_key: row.get(3)?,
+        base_commit: row.get(4)?,
+        tool_name: row.get(5)?,
+        payload: row.get(6)?,
+        digest: row.get(7)?,
+        producer_task_id: row.get(8)?,
+        hit_count: row.get(9)?,
+        bytes_saved: row.get(10)?,
+        created_at: row.get(11)?,
+        last_hit_at: row.get(12)?,
+    })
+}
+
+const CACHE_COLUMNS: &str = "id, mission_id, kind, cache_key, base_commit, tool_name, payload, \
+     digest, producer_task_id, hit_count, bytes_saved, created_at, last_hit_at";
+
+pub struct NewCacheEntry<'a> {
+    pub id: &'a str,
+    pub mission_id: &'a str,
+    pub kind: &'a str,
+    pub cache_key: &'a str,
+    pub base_commit: &'a str,
+    pub tool_name: Option<&'a str>,
+    pub payload: &'a str,
+    pub digest: &'a str,
+    pub producer_task_id: Option<&'a str>,
+}
+
+/// 写入一条缓存。同 key 已存在时**只增计数不覆盖 payload**。
+///
+/// 不覆盖是有意的：`pitfall` 的第二次命中说明"这个坑不止一个人踩"，
+/// 计数就是它的排序权重；覆盖 payload 只会让内容抖动而不带来信息。
+/// `tool_memo` 的 key 含输入哈希 + base_commit，同 key 必然同结果。
+pub fn upsert_exploration_cache(conn: &Connection, new: &NewCacheEntry<'_>) -> Result<()> {
+    let changed = conn.execute(
+        "UPDATE mission_exploration_cache
+            SET hit_count = hit_count + 1, last_hit_at = datetime('now')
+          WHERE mission_id = ?1 AND kind = ?2 AND cache_key = ?3 AND base_commit = ?4",
+        params![new.mission_id, new.kind, new.cache_key, new.base_commit],
+    )?;
+    if changed > 0 {
+        return Ok(());
+    }
+
+    conn.execute(
+        "INSERT INTO mission_exploration_cache
+             (id, mission_id, kind, cache_key, base_commit, tool_name, payload, digest,
+              producer_task_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            new.id,
+            new.mission_id,
+            new.kind,
+            new.cache_key,
+            new.base_commit,
+            new.tool_name,
+            new.payload,
+            new.digest,
+            new.producer_task_id,
+        ],
+    )?;
+    evict_exploration_cache_if_needed(conn, new.mission_id)?;
+    Ok(())
+}
+
+/// 查一条缓存。**不**在这里累加 hit_count——命中方可能因为
+/// skip-list 或 mtime 校验最终决定不用它，那种情况不该记成命中。
+/// 真正采信时调 [`record_exploration_cache_hit`]。
+pub fn lookup_exploration_cache(
+    conn: &Connection,
+    mission_id: &str,
+    kind: &str,
+    cache_key: &str,
+    base_commit: &str,
+) -> Result<Option<ExplorationCacheEntry>> {
+    let entry = conn
+        .query_row(
+            &format!(
+                "SELECT {CACHE_COLUMNS} FROM mission_exploration_cache
+                  WHERE mission_id = ?1 AND kind = ?2 AND cache_key = ?3 AND base_commit = ?4"
+            ),
+            params![mission_id, kind, cache_key, base_commit],
+            row_to_cache_entry,
+        )
+        .optional()?;
+    Ok(entry)
+}
+
+pub fn record_exploration_cache_hit(
+    conn: &Connection,
+    entry_id: &str,
+    bytes_saved: i64,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE mission_exploration_cache
+            SET hit_count = hit_count + 1,
+                bytes_saved = bytes_saved + ?2,
+                last_hit_at = datetime('now')
+          WHERE id = ?1",
+        params![entry_id, bytes_saved.max(0)],
+    )?;
+    Ok(())
+}
+
+/// 某个签名的命令这次成功了 → 删掉对应 pitfall。
+///
+/// 坑被填上后还留着会误导后来者："别用这个命令"，可它现在明明能用。
+pub fn clear_exploration_cache_key(
+    conn: &Connection,
+    mission_id: &str,
+    kind: &str,
+    cache_key: &str,
+) -> Result<usize> {
+    let n = conn.execute(
+        "DELETE FROM mission_exploration_cache
+          WHERE mission_id = ?1 AND kind = ?2 AND cache_key = ?3",
+        params![mission_id, kind, cache_key],
+    )?;
+    Ok(n)
+}
+
+/// 按 kind 取条目，`hit_count` 降序。`limit <= 0` 表示不限。
+pub fn list_exploration_cache_by_kind(
+    conn: &Connection,
+    mission_id: &str,
+    kind: &str,
+    limit: i64,
+) -> Result<Vec<ExplorationCacheEntry>> {
+    let effective_limit = if limit <= 0 { -1 } else { limit };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {CACHE_COLUMNS} FROM mission_exploration_cache
+          WHERE mission_id = ?1 AND kind = ?2
+          ORDER BY hit_count DESC, created_at ASC
+          LIMIT ?3"
+    ))?;
+    let rows = stmt
+        .query_map(params![mission_id, kind, effective_limit], |row| {
+            row_to_cache_entry(row)
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExplorationCacheStats {
+    pub total_entries: i64,
+    pub tool_memos: i64,
+    pub pitfalls: i64,
+    pub env_facts: i64,
+    pub total_hits: i64,
+    pub bytes_saved: i64,
+}
+
+pub fn get_exploration_cache_stats(
+    conn: &Connection,
+    mission_id: &str,
+) -> Result<ExplorationCacheStats> {
+    let stats = conn.query_row(
+        "SELECT COUNT(*),
+                COALESCE(SUM(kind = 'tool_memo'), 0),
+                COALESCE(SUM(kind = 'pitfall'), 0),
+                COALESCE(SUM(kind = 'env_fact'), 0),
+                COALESCE(SUM(hit_count), 0),
+                COALESCE(SUM(bytes_saved), 0)
+           FROM mission_exploration_cache WHERE mission_id = ?1",
+        params![mission_id],
+        |row| {
+            Ok(ExplorationCacheStats {
+                total_entries: row.get(0)?,
+                tool_memos: row.get(1)?,
+                pitfalls: row.get(2)?,
+                env_facts: row.get(3)?,
+                total_hits: row.get(4)?,
+                bytes_saved: row.get(5)?,
+            })
+        },
+    )?;
+    Ok(stats)
+}
+
+pub fn clear_exploration_cache(conn: &Connection, mission_id: &str) -> Result<usize> {
+    let n = conn.execute(
+        "DELETE FROM mission_exploration_cache WHERE mission_id = ?1",
+        params![mission_id],
+    )?;
+    Ok(n)
+}
+
+fn evict_exploration_cache_if_needed(conn: &Connection, mission_id: &str) -> Result<()> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM mission_exploration_cache WHERE mission_id = ?1",
+        params![mission_id],
+        |row| row.get(0),
+    )?;
+    if count <= EXPLORATION_CACHE_MAX_ENTRIES {
+        return Ok(());
+    }
+    let excess = count - EXPLORATION_CACHE_MAX_ENTRIES;
+    conn.execute(
+        "DELETE FROM mission_exploration_cache WHERE id IN (
+             SELECT id FROM mission_exploration_cache
+              WHERE mission_id = ?1
+              ORDER BY hit_count ASC, created_at ASC
+              LIMIT ?2
+         )",
+        params![mission_id, excess],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod mission_delivery_queries_tests {
     use super::*;
@@ -4661,5 +5795,532 @@ mod tests {
             )
             .unwrap();
         assert_eq!(votes_count, 0, "votes should cascade-delete with report");
+    }
+}
+
+#[cfg(test)]
+mod rework_plane_queries_tests {
+    use super::*;
+    use crate::db::migrations_run_on;
+    use rusqlite::Connection;
+
+    fn setup() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        migrations_run_on(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO missions (id, title, description, status)
+             VALUES ('m1', 'Mission', 'Build app', 'running')",
+            [],
+        )
+        .unwrap();
+        conn
+    }
+
+    fn task(conn: &Connection, id: &str, status: &str) {
+        conn.execute(
+            "INSERT INTO tasks (id, mission_id, title, description, status, assigned_agent_id, completed_at)
+             VALUES (?1, 'm1', ?1, 'work', ?2, ?3, datetime('now'))",
+            params![id, status, format!("agent-{id}")],
+        )
+        .unwrap();
+    }
+
+    fn dep(conn: &Connection, task_id: &str, depends_on: &str) {
+        conn.execute(
+            "INSERT INTO task_dependencies (task_id, depends_on) VALUES (?1, ?2)",
+            params![task_id, depends_on],
+        )
+        .unwrap();
+    }
+
+    fn supersede(conn: &Connection, old: &str, new: &str) {
+        assert!(mark_task_superseded(conn, old, new).unwrap());
+    }
+
+    fn defect<'a>(target: &'a str, source: &'a str) -> NewDefectReport<'a> {
+        NewDefectReport {
+            id: "d1",
+            mission_id: "m1",
+            target_task_id: target,
+            reporter_task_id: None,
+            source,
+            severity: "blocking",
+            artifact_ref: None,
+            evidence: "stack trace",
+            description: "factorial breaks for n < 2",
+        }
+    }
+
+    // ---- frontier ----
+
+    #[test]
+    fn frontier_excludes_superseded_and_their_successors() {
+        let conn = setup();
+        // 旧链 a -> b 整条被新链 a2 -> b2 取代。
+        for id in ["a", "b", "a2", "b2"] {
+            task(&conn, id, "completed");
+        }
+        dep(&conn, "b", "a");
+        dep(&conn, "b2", "a2");
+        supersede(&conn, "a", "a2");
+        supersede(&conn, "b", "b2");
+
+        let frontier: Vec<String> = get_frontier_completed_tasks(&conn, "m1")
+            .unwrap()
+            .into_iter()
+            .map(|(t, _, _)| t)
+            .collect();
+
+        // 两条 `superseded_by IS NULL` 必须成对：只加第一条会让 a2 被 b2 正确挡住，
+        // 但只加第二条则 a/b 仍会进 frontier，旧 commit 被 merge 进 main。
+        assert_eq!(frontier, vec!["b2".to_string()]);
+    }
+
+    #[test]
+    fn frontier_superseded_successor_does_not_shadow_active_parent() {
+        let conn = setup();
+        // a 仍活跃；它唯一的已完成后继 b 被 supersede 掉了（b2 还没跑完）。
+        // 此时 a 必须重新成为 frontier，否则整条分支从 merge 集合里消失。
+        for id in ["a", "b", "b2"] {
+            task(&conn, id, "completed");
+        }
+        conn.execute("UPDATE tasks SET status = 'pending' WHERE id = 'b2'", [])
+            .unwrap();
+        dep(&conn, "b", "a");
+        dep(&conn, "b2", "a");
+        supersede(&conn, "b", "b2");
+
+        let frontier: Vec<String> = get_frontier_completed_tasks(&conn, "m1")
+            .unwrap()
+            .into_iter()
+            .map(|(t, _, _)| t)
+            .collect();
+        assert_eq!(frontier, vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn frontier_unchanged_for_legacy_data() {
+        // AC-8：无任何 superseded 行时，结果与改造前逐行一致。
+        let conn = setup();
+        task(&conn, "a", "completed");
+        task(&conn, "b", "completed");
+        task(&conn, "c", "completed");
+        dep(&conn, "b", "a");
+
+        let frontier: Vec<String> = get_frontier_completed_tasks(&conn, "m1")
+            .unwrap()
+            .into_iter()
+            .map(|(t, _, _)| t)
+            .collect();
+        assert_eq!(frontier, vec!["b".to_string(), "c".to_string()]);
+    }
+
+    // ---- ready ----
+
+    #[test]
+    fn ready_tasks_exclude_superseded() {
+        let conn = setup();
+        task(&conn, "t1", "ready");
+        task(&conn, "t1b", "ready");
+        supersede(&conn, "t1", "t1b");
+
+        let ready: Vec<String> = get_ready_tasks_for_mission(&conn, "m1", 10)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(ready, vec!["t1b".to_string()]);
+    }
+
+    // ---- terminal 门槛 ----
+
+    #[test]
+    fn terminal_gate1_open_defect_blocks_completion() {
+        let conn = setup();
+        task(&conn, "a", "completed");
+        assert_eq!(
+            check_mission_terminal(&conn, "m1").unwrap(),
+            Some("completed".into())
+        );
+
+        // 换一个 mission 重来，这次带未决 defect。
+        let conn = setup();
+        task(&conn, "a", "completed");
+        insert_defect_report(&conn, &defect("a", "downstream_agent")).unwrap();
+
+        // AC-2：所有任务已完成，但 defect 未决 → 不宣布终态、不触发 merge。
+        assert_eq!(check_mission_terminal(&conn, "m1").unwrap(), None);
+        let status: String = conn
+            .query_row("SELECT status FROM missions WHERE id = 'm1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(status, "running");
+
+        // defect 决了之后才放行。
+        assert!(reject_defect(&conn, "d1", "false positive").unwrap());
+        assert_eq!(
+            check_mission_terminal(&conn, "m1").unwrap(),
+            Some("completed".into())
+        );
+    }
+
+    #[test]
+    fn terminal_gate2_superseded_tasks_leave_the_denominator() {
+        let conn = setup();
+        // a 被 a2 取代：a 仍是 completed，但只有 a2 该计入分母。
+        // 若把 a 也计进去，`completed == total` 依然成立（都 completed）——
+        // 真正的风险是 a 停在 cancelled：那时旧口径下 mission 会被误判 failed。
+        task(&conn, "a", "cancelled");
+        task(&conn, "a2", "completed");
+        supersede(&conn, "a", "a2");
+
+        assert_eq!(
+            check_mission_terminal(&conn, "m1").unwrap(),
+            Some("completed".into())
+        );
+    }
+
+    #[test]
+    fn terminal_default_options_keep_legacy_failed_semantics() {
+        // 回归守卫：失败节点 + 永远无法被提升的 pending 下游，
+        // 必须判 failed 而不是永挂。
+        let conn = setup();
+        task(&conn, "a", "failed");
+        task(&conn, "b", "pending");
+        dep(&conn, "b", "a");
+
+        assert_eq!(
+            check_mission_terminal(&conn, "m1").unwrap(),
+            Some("failed".into())
+        );
+    }
+
+    #[test]
+    fn terminal_gate3_opens_auto_defect_for_failed_then_gives_up() {
+        let conn = setup();
+        task(&conn, "a", "failed");
+        let opts = TerminalGateOptions {
+            auto_rework_failed: true,
+            max_total_rework_waves: 2,
+        };
+
+        // 第一次：自动开 defect，返回 None 等下 tick 展开。
+        assert_eq!(
+            check_mission_terminal_with(&conn, "m1", opts).unwrap(),
+            None
+        );
+        assert_eq!(count_open_defects(&conn, "m1").unwrap(), 1);
+
+        // 第二次：defect 还未决 → 门槛 1 挡住，且不会重复开（幂等）。
+        assert_eq!(
+            check_mission_terminal_with(&conn, "m1", opts).unwrap(),
+            None
+        );
+        assert_eq!(count_open_defects(&conn, "m1").unwrap(), 1);
+
+        // 预算耗尽后：不再开新 defect，直接判 failed —— 不无限循环、不永久挂起。
+        let defects = list_open_defects(&conn, "m1").unwrap();
+        reject_defect(&conn, &defects[0].id, "budget_exhausted").unwrap();
+        increment_mission_rework_waves(&conn, "m1").unwrap();
+        increment_mission_rework_waves(&conn, "m1").unwrap();
+        assert!(is_rework_budget_exhausted(&conn, "m1", 2).unwrap());
+        assert_eq!(
+            check_mission_terminal_with(&conn, "m1", opts).unwrap(),
+            Some("failed".into())
+        );
+    }
+
+    #[test]
+    fn terminal_gate3_is_off_by_default() {
+        // 门槛 3 是策略变更，默认必须关闭，旧行为字节对等。
+        let conn = setup();
+        task(&conn, "a", "failed");
+        assert_eq!(
+            check_mission_terminal(&conn, "m1").unwrap(),
+            Some("failed".into())
+        );
+        assert_eq!(count_open_defects(&conn, "m1").unwrap(), 0);
+    }
+
+    #[test]
+    fn active_task_counts_ignore_superseded_rows() {
+        let conn = setup();
+        task(&conn, "a", "completed");
+        task(&conn, "b", "running");
+        task(&conn, "c", "failed");
+        task(&conn, "d", "pending");
+        task(&conn, "e", "ready");
+        task(&conn, "old", "cancelled");
+        supersede(&conn, "old", "a");
+
+        let counts = count_active_tasks_by_status(&conn, "m1").unwrap();
+        assert_eq!(
+            counts,
+            ActiveTaskCounts {
+                total: 5,
+                completed: 1,
+                failed_or_cancelled: 1,
+                running: 1,
+                ready: 1,
+                pending: 1,
+            }
+        );
+    }
+
+    // ---- defect CRUD ----
+
+    #[test]
+    fn defect_lifecycle_open_accept_and_reject() {
+        let conn = setup();
+        task(&conn, "a", "completed");
+        task(&conn, "a2", "pending");
+        insert_defect_report(&conn, &defect("a", "downstream_agent")).unwrap();
+
+        let open = list_open_defects(&conn, "m1").unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].severity, "blocking");
+        assert_eq!(open[0].status, "open");
+
+        assert!(accept_defect(&conn, "d1", "a2").unwrap());
+        let row = get_defect_report(&conn, "d1").unwrap().unwrap();
+        assert_eq!(row.status, "accepted");
+        assert_eq!(row.resolution_task_id.as_deref(), Some("a2"));
+        assert!(row.resolved_at.is_some());
+        assert_eq!(count_open_defects(&conn, "m1").unwrap(), 0);
+
+        // 已决的 defect 不能被再次 accept/reject —— 状态转移单向。
+        assert!(!accept_defect(&conn, "d1", "a2").unwrap());
+        assert!(!reject_defect(&conn, "d1", "nope").unwrap());
+        assert!(resolve_defect(&conn, "d1").unwrap());
+        assert_eq!(
+            get_defect_report(&conn, "d1").unwrap().unwrap().status,
+            "resolved"
+        );
+    }
+
+    #[test]
+    fn duplicate_open_defect_matches_modulo_case_and_whitespace() {
+        let conn = setup();
+        task(&conn, "a", "completed");
+        task(&conn, "b", "running");
+        let mut d = defect("a", "downstream_agent");
+        d.reporter_task_id = Some("b");
+        insert_defect_report(&conn, &d).unwrap();
+
+        let hit =
+            find_duplicate_open_defect(&conn, "a", Some("b"), "  Factorial   BREAKS for   n < 2 ")
+                .unwrap();
+        assert_eq!(hit.map(|d| d.id).as_deref(), Some("d1"));
+
+        // 换 reporter / 换措辞 / 已决 —— 都不算重复。
+        assert!(
+            find_duplicate_open_defect(&conn, "a", None, "factorial breaks for n < 2")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            find_duplicate_open_defect(&conn, "a", Some("b"), "something else")
+                .unwrap()
+                .is_none()
+        );
+        reject_defect(&conn, "d1", "dismissed").unwrap();
+        assert!(
+            find_duplicate_open_defect(&conn, "a", Some("b"), "factorial breaks for n < 2")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn defect_rows_cascade_with_mission_delete() {
+        let conn = setup();
+        task(&conn, "a", "completed");
+        insert_defect_report(&conn, &defect("a", "human")).unwrap();
+        insert_rework_wave(&conn, "w1", "m1", "d1", "a", &["a2".into()], &["a".into()]).unwrap();
+
+        conn.execute("DELETE FROM missions WHERE id = 'm1'", [])
+            .unwrap();
+        let defects: i64 = conn
+            .query_row("SELECT COUNT(*) FROM task_defect_reports", [], |r| r.get(0))
+            .unwrap();
+        let waves: i64 = conn
+            .query_row("SELECT COUNT(*) FROM rework_waves", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((defects, waves), (0, 0));
+    }
+
+    // ---- 预算记账 ----
+
+    #[test]
+    fn rework_budget_accounting_and_summary() {
+        let conn = setup();
+        task(&conn, "a", "completed");
+        task(&conn, "a2", "running");
+        supersede(&conn, "a", "a2");
+        conn.execute(
+            "UPDATE tasks SET original_task_id = 'a', iteration = 2 WHERE id = 'a2'",
+            [],
+        )
+        .unwrap();
+        insert_defect_report(&conn, &defect("a", "evaluator")).unwrap();
+        accept_defect(&conn, "d1", "a2").unwrap();
+        insert_rework_wave(&conn, "w1", "m1", "d1", "a", &["a2".into()], &["a".into()]).unwrap();
+
+        assert!(!is_rework_budget_exhausted(&conn, "m1", 5).unwrap());
+        assert_eq!(increment_mission_rework_waves(&conn, "m1").unwrap(), 1);
+
+        let summary = get_rework_summary(&conn, "m1").unwrap();
+        assert_eq!(summary.waves_used, 1);
+        assert_eq!(summary.open_defects, 0);
+        assert_eq!(summary.total_defects, 1);
+        assert_eq!(summary.superseded_tasks, 1);
+        assert_eq!(summary.max_iteration, 2);
+        assert!(summary.budget_exhausted_at.is_none());
+
+        let waves = list_rework_waves(&conn, "m1").unwrap();
+        assert_eq!(waves.len(), 1);
+        assert_eq!(waves[0].cloned_task_ids, vec!["a2".to_string()]);
+        assert_eq!(waves[0].superseded_task_ids, vec!["a".to_string()]);
+
+        // 断路器：打了时间戳后即使 used < max 也算耗尽。
+        mark_rework_budget_exhausted(&conn, "m1").unwrap();
+        assert!(is_rework_budget_exhausted(&conn, "m1", 5).unwrap());
+        let first = get_rework_summary(&conn, "m1").unwrap().budget_exhausted_at;
+        mark_rework_budget_exhausted(&conn, "m1").unwrap();
+        assert_eq!(
+            get_rework_summary(&conn, "m1").unwrap().budget_exhausted_at,
+            first,
+            "exhausted_at 应只记第一次"
+        );
+    }
+
+    // ---- 不变式 ----
+
+    #[test]
+    fn i1_superseded_by_is_write_once() {
+        let conn = setup();
+        task(&conn, "a", "completed");
+        task(&conn, "a2", "pending");
+        task(&conn, "a3", "pending");
+        assert!(mark_task_superseded(&conn, "a", "a2").unwrap());
+        // 改指与重复调用都必须失败，且不改动已有值。
+        assert!(!mark_task_superseded(&conn, "a", "a3").unwrap());
+        assert!(!mark_task_superseded(&conn, "a", "a2").unwrap());
+        let meta = get_task_rework_meta(&conn, "a").unwrap().unwrap();
+        assert_eq!(meta.superseded_by.as_deref(), Some("a2"));
+        assert_eq!(meta.iteration, 1);
+    }
+
+    #[test]
+    fn i2_cycle_detection() {
+        let conn = setup();
+        for id in ["a", "b", "c"] {
+            task(&conn, id, "pending");
+        }
+        dep(&conn, "b", "a");
+        dep(&conn, "c", "b");
+        assert!(find_dependency_cycle(&conn, "m1").unwrap().is_none());
+        assert!(assert_acyclic(&conn, "m1").is_ok());
+
+        dep(&conn, "a", "c");
+        let cycle = find_dependency_cycle(&conn, "m1").unwrap().unwrap();
+        assert_eq!(cycle, vec!["a".to_string(), "b".into(), "c".into()]);
+        let err = assert_acyclic(&conn, "m1").unwrap_err().to_string();
+        assert!(err.contains("cycle detected"), "{err}");
+    }
+
+    #[test]
+    fn i2_self_loop_is_a_cycle() {
+        let conn = setup();
+        task(&conn, "a", "pending");
+        dep(&conn, "a", "a");
+        assert!(find_dependency_cycle(&conn, "m1").unwrap().is_some());
+    }
+
+    #[test]
+    fn i4_detects_active_task_depending_on_superseded_one() {
+        let conn = setup();
+        task(&conn, "a", "completed");
+        task(&conn, "a2", "completed");
+        task(&conn, "d", "pending");
+        dep(&conn, "d", "a");
+        supersede(&conn, "a", "a2");
+
+        // d 还指着被废弃的 a，且 a 是 completed —— advance_dependencies 会立刻
+        // 提升 d 去消费过期产物。展开算法必须 remap 这条边。
+        assert_eq!(
+            find_stale_dependency_edges(&conn, "m1").unwrap(),
+            vec![("d".to_string(), "a".to_string())]
+        );
+        let err = assert_rework_invariants(&conn, "m1")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("I4 violated"), "{err}");
+
+        // remap 之后干净。
+        conn.execute(
+            "UPDATE task_dependencies SET depends_on = 'a2' WHERE task_id = 'd' AND depends_on = 'a'",
+            [],
+        )
+        .unwrap();
+        assert!(find_stale_dependency_edges(&conn, "m1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn i3_detects_chain_without_exactly_one_active_node() {
+        let conn = setup();
+        task(&conn, "a", "completed");
+        task(&conn, "a2", "pending");
+        task(&conn, "a3", "pending");
+        conn.execute(
+            "UPDATE tasks SET original_task_id = 'a', iteration = 2 WHERE id IN ('a2', 'a3')",
+            [],
+        )
+        .unwrap();
+        supersede(&conn, "a", "a2");
+        // a2 和 a3 同属链 'a' 却都活跃 → 违反 I3。
+        assert_eq!(
+            find_rework_chain_violations(&conn, "m1").unwrap(),
+            vec![("a".to_string(), 2i64)]
+        );
+
+        supersede(&conn, "a3", "a2");
+        assert!(find_rework_chain_violations(&conn, "m1")
+            .unwrap()
+            .is_empty());
+        assert!(assert_rework_invariants(&conn, "m1").is_ok());
+    }
+
+    #[test]
+    fn invariants_hold_on_legacy_untouched_mission() {
+        let conn = setup();
+        for id in ["a", "b", "c"] {
+            task(&conn, id, "completed");
+        }
+        dep(&conn, "b", "a");
+        dep(&conn, "c", "b");
+        assert!(assert_rework_invariants(&conn, "m1").is_ok());
+    }
+
+    // ---- cascade 辅助 ----
+
+    #[test]
+    fn active_downstream_skips_superseded_children() {
+        let conn = setup();
+        task(&conn, "a", "completed");
+        task(&conn, "b", "completed");
+        task(&conn, "b2", "pending");
+        task(&conn, "c", "pending");
+        dep(&conn, "b", "a");
+        dep(&conn, "b2", "a");
+        dep(&conn, "c", "a");
+        supersede(&conn, "b", "b2");
+
+        assert_eq!(
+            get_active_downstream_task_ids(&conn, "a").unwrap(),
+            vec!["b2".to_string(), "c".to_string()]
+        );
     }
 }

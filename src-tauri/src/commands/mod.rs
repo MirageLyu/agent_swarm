@@ -10,6 +10,7 @@ mod planner;
 mod preflight;
 mod report;
 mod review;
+mod rework;
 mod skills;
 mod system;
 
@@ -25,5 +26,6 @@ pub use planner::*;
 pub use preflight::*;
 pub use report::*;
 pub use review::*;
+pub use rework::*;
 pub use skills::*;
 pub use system::*;

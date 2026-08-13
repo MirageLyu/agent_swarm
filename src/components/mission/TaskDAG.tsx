@@ -1,8 +1,8 @@
 import { useMemo, useState, useCallback, useRef, useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import type { TaskInfo, DependencyInfo } from "../../ipc/commands";
+import type { TaskInfo, DependencyInfo, DefectReport } from "../../ipc/commands";
 import { useUiStore } from "../../stores/ui-store";
-import { computeDagLayout, NODE_WIDTH, NODE_HEIGHT } from "./dag-layout";
+import { computeDagLayout, computeDefectOverlay, NODE_WIDTH, NODE_HEIGHT } from "./dag-layout";
 import { TaskNode } from "./TaskNode";
 import { TaskEdge } from "./TaskEdge";
 import { ArtifactBadge } from "./ArtifactBadge";
@@ -19,6 +19,19 @@ interface TaskDAGProps {
   onAddTask: () => void;
   focusNodeId?: string | null;
   onFocusHandled?: () => void;
+  /** FR-05.7: task_id → 累计花费（USD），由上层从 agents.cost_usd 汇总。 */
+  costByTaskId?: Record<string, number>;
+  /** FR-05.7: task_id → 最近一次运行的 agent 名，用于节点上的 Agent 标签。 */
+  agentNameByTaskId?: Record<string, string>;
+  /** FR-05.6: mission 累计花费，喂给底部汇总栏的费用进度条。 */
+  totalCost?: number;
+  /** 返工闭环：本 mission 的全部 defect，用于叠加层与节点徽章。 */
+  defects?: DefectReport[];
+  /** 返工闭环：打开 ReworkRequestDialog。未传则节点菜单里不出现该项。 */
+  onRequestRework?: (task: TaskInfo) => void;
+  /** 返工闭环：预算用量，喂给底部汇总栏的 `Rework n/N` 计数片。 */
+  reworkWavesUsed?: number;
+  reworkMaxWaves?: number;
 }
 
 const STATUS_MARKER_COLORS: Record<string, string> = {
@@ -38,6 +51,13 @@ export function TaskDAG({
   onAddTask,
   focusNodeId,
   onFocusHandled,
+  costByTaskId,
+  agentNameByTaskId,
+  totalCost = 0,
+  defects,
+  onRequestRework,
+  reworkWavesUsed,
+  reworkMaxWaves,
 }: TaskDAGProps) {
   const { t } = useTranslation("mission");
   const dagSelectedTaskId = useUiStore((s) => s.dagSelectedTaskId);
@@ -172,6 +192,18 @@ export function TaskDAG({
   const nodeMap = useMemo(
     () => new Map(layout.nodes.map((n) => [n.id, n])),
     [layout.nodes],
+  );
+
+  // 返工闭环：defect 是**元数据叠加层**，输入是已经算好的坐标而不是拓扑。
+  // 绝不能把 defect 边喂进 `computeDagLayout`——它天然是逆向的（下游 → 上游），
+  // 进 depMap 就是造环，而 `getLayer` 遇环只会静默返回错误层号，不报错。
+  const defectOverlay = useMemo(
+    () => computeDefectOverlay(defects ?? [], layout.nodes),
+    [defects, layout.nodes],
+  );
+  const defectMarkerByTaskId = useMemo(
+    () => new Map(defectOverlay.markers.map((m) => [m.taskId, m])),
+    [defectOverlay.markers],
   );
 
   if (tasks.length === 0) {
@@ -351,6 +383,91 @@ export function TaskDAG({
                 />
               );
             })}
+            {/* 返工 defect 溯源线：下游 → 上游的**逆向**虚线。
+                画在正向边之上、节点之下，拖动节点时跟着位移偏移量走——它只是
+                坐标的函数，不参与布局。 */}
+            {defectOverlay.edges.map((de) => {
+              const fromOrig = nodeMap.get(de.from);
+              const toOrig = nodeMap.get(de.to);
+              const fromOver = positionOverrides[de.from];
+              const toOver = positionOverrides[de.to];
+              // 两端都没被拖动时直接用预计算 path；只要有一端动了就重算——
+              // 平移整条曲线在两端位移不同时会画歪。
+              const dx1 = fromOver && fromOrig ? fromOver.x - fromOrig.x : 0;
+              const dy1 = fromOver && fromOrig ? fromOver.y - fromOrig.y : 0;
+              const dx2 = toOver && toOrig ? toOver.x - toOrig.x : 0;
+              const dy2 = toOver && toOrig ? toOver.y - toOrig.y : 0;
+              let path = de.path;
+              let lx = de.labelX;
+              let ly = de.labelY;
+              if (dx1 || dy1 || dx2 || dy2) {
+                const recomputed = computeDefectOverlay(
+                  [
+                    {
+                      id: de.defectId,
+                      targetTaskId: de.to,
+                      reporterTaskId: de.from,
+                      severity: de.severity,
+                      status: de.status,
+                    },
+                  ],
+                  layout.nodes.map((n) => {
+                    const ov = positionOverrides[n.id];
+                    return ov ? { ...n, x: ov.x, y: ov.y } : n;
+                  }),
+                );
+                const e0 = recomputed.edges[0];
+                if (e0) {
+                  path = e0.path;
+                  lx = e0.labelX;
+                  ly = e0.labelY;
+                }
+              }
+              return (
+                <g key={`defect-${de.defectId}`} className={styles.defectEdge}>
+                  <title>{t("dag.defectEdgeTooltip", { severity: de.severity })}</title>
+                  <path
+                    d={path}
+                    fill="none"
+                    stroke={
+                      de.severity === "blocking"
+                        ? "var(--color-error)"
+                        : "var(--color-warning)"
+                    }
+                    strokeWidth={1.4}
+                    strokeDasharray="4 3"
+                    strokeOpacity={0.75}
+                  />
+                  <circle
+                    cx={lx}
+                    cy={ly}
+                    r={7}
+                    fill="var(--color-bg-elevated)"
+                    stroke={
+                      de.severity === "blocking"
+                        ? "var(--color-error)"
+                        : "var(--color-warning)"
+                    }
+                    strokeWidth={1}
+                  />
+                  <text
+                    x={lx}
+                    y={ly + 3.5}
+                    textAnchor="middle"
+                    fontSize={9}
+                    fontWeight={700}
+                    fill={
+                      de.severity === "blocking"
+                        ? "var(--color-error)"
+                        : "var(--color-warning)"
+                    }
+                    style={{ pointerEvents: "none" }}
+                  >
+                    !
+                  </text>
+                </g>
+              );
+            })}
             {/* 所有节点统一在一个 map 里渲染：把 elevated 节点排到数组末尾，
                 让 SVG document order 把它绘制在最上层。
                 关键：必须保持单一 children slot，否则 React 在多 JSX 分支之间
@@ -382,6 +499,10 @@ export function TaskDAG({
                     onDrag={handleNodeDrag}
                     viewportScale={transform.scale}
                     onElevate={handleElevate}
+                    costUsd={costByTaskId?.[task.id]}
+                    agentName={agentNameByTaskId?.[task.id]}
+                    onRequestRework={onRequestRework}
+                    defectMarker={defectMarkerByTaskId.get(task.id)}
                   />
                 );
               });
@@ -389,7 +510,13 @@ export function TaskDAG({
           </svg>
         </DAGViewport>
       </div>
-      <DagSummaryBar tasks={tasks} />
+      <DagSummaryBar
+        tasks={tasks}
+        totalCost={totalCost}
+        reworkWavesUsed={reworkWavesUsed}
+        reworkMaxWaves={reworkMaxWaves}
+        openDefects={defectOverlay.markers.reduce((a, m) => a + m.openCount, 0)}
+      />
     </div>
   );
 }

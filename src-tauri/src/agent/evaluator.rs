@@ -567,14 +567,90 @@ impl EvaluatorAgent {
 
         if let Some(threshold) = threshold {
             if score < threshold {
-                tracing::info!(
-                    "Evaluator: agent {agent_id} score {score} < threshold {threshold}, marking needs_revision"
-                );
+                let gap = threshold - score;
                 let task_id =
                     db.with_conn(|conn| queries::get_task_id_for_agent(conn, agent_id))?;
-                if let Some(tid) = task_id {
+                let Some(tid) = task_id else { return Ok(()) };
+
+                let config = self
+                    .app_handle
+                    .state::<crate::commands::ConfigManager>()
+                    .get_config_snapshot();
+
+                // 返工闭环关掉时退回旧行为：把任务标 failed，至少让契约违约可见。
+                // 开着时不标 failed——defect 走的是 clone 重跑，标 failed 会让终态门槛
+                // 3 再自动补一条 defect，同一次评分变成两波返工。
+                if !(config.enable_rework_loop && config.rework_auto_trigger_evaluator) {
+                    tracing::info!(
+                        "Evaluator: agent {agent_id} score {score} < threshold {threshold}, \
+                         rework auto-trigger disabled — marking task failed"
+                    );
                     let _ = db.with_conn(|conn| queries::mark_task_needs_revision(conn, &tid));
+                    return Ok(());
                 }
+
+                tracing::info!(
+                    "Evaluator: agent {agent_id} score {score} < threshold {threshold} (gap={gap:.2}), filing defect"
+                );
+
+                // 分差决定严重度：差 2 分以上说明整体没做对，1 分以内更像局部瑕疵。
+                let severity = if gap >= 2.0 {
+                    "blocking"
+                } else if gap >= 1.0 {
+                    "major"
+                } else {
+                    "minor"
+                };
+
+                let description = format!(
+                    "Evaluator quality score {score:.2} is below the contract threshold {threshold:.2} (gap {gap:.2}). \
+                     Review the evaluator annotations on this task and address the flagged issues."
+                );
+                let evidence = format!(
+                    "Automated evaluator review scored this task {score:.2}/10; the mission contract requires >= {threshold:.2}."
+                );
+
+                // 同一任务被反复评分时不重复开单——描述一致即视为同一条。
+                let existing = db.with_conn(|conn| {
+                    queries::find_duplicate_open_defect(conn, &tid, None, &description)
+                })?;
+                if let Some(dup) = existing {
+                    tracing::info!(
+                        "Evaluator: defect {} already open for task {tid}, skipping",
+                        dup.id
+                    );
+                    return Ok(());
+                }
+
+                let defect_id = format!("dfct-{}", Uuid::new_v4());
+                db.with_conn(|conn| {
+                    queries::insert_defect_report(
+                        conn,
+                        &queries::NewDefectReport {
+                            id: &defect_id,
+                            mission_id,
+                            target_task_id: &tid,
+                            reporter_task_id: None,
+                            source: "evaluator",
+                            severity,
+                            artifact_ref: None,
+                            evidence: &evidence,
+                            description: &description,
+                        },
+                    )
+                })?;
+
+                let _ = self.app_handle.emit(
+                    "defect-reported",
+                    serde_json::json!({
+                        "missionId": mission_id,
+                        "defectId": defect_id,
+                        "targetTaskId": tid,
+                        "reporterTaskId": serde_json::Value::Null,
+                        "source": "evaluator",
+                        "severity": severity,
+                    }),
+                );
             }
         }
         Ok(())

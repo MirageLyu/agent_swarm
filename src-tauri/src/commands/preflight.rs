@@ -2067,6 +2067,11 @@ pub async fn sign_contract(
                     last_failed_at: None,
                     kind: pt.kind.as_db_str().to_string(),
                     merge_parents_json: merge_parents_json.clone(),
+                    // planner 产出的都是原始节点：链根即自身（用 None 表达），第 1 次尝试。
+                    original_task_id: None,
+                    iteration: 1,
+                    superseded_by: None,
+                    rework_reason: None,
                 });
             }
 

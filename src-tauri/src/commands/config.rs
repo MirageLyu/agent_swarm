@@ -171,6 +171,49 @@ pub struct AppConfig {
     /// 用户可以在 mission 创建后单独覆盖（v2 暴露 per-mission Settings）。
     #[serde(default)]
     pub merge_verify_command: String,
+
+    // ---- DAG 返工闭环（rework loop）----
+    /// 返工闭环总开关：下游 agent / evaluator / 人工 / merge 冲突提出的 defect
+    /// 是否会被 scheduler 消费成一次 cascade-clone 展开。
+    ///
+    /// **默认 true**——与 `enable_explicit_merge_node`（默认 false）的取舍不同：
+    /// merge node 是"改变 DAG 形状"的增量特性，关掉后行为字节对等；返工闭环修的是
+    /// 已被 postmortem 记录的端到端交付失败（9/10 任务完成但 0 commit 落地），
+    /// 默认关闭等于整套机制是死代码。风险由 `max_total_rework_waves` /
+    /// `max_iterations_per_task` 双层预算 + 断路器兜住，且已处终态的旧 mission
+    /// 不会被重新拉起。
+    ///
+    /// 关掉后 defect 仍会入库（保留审计与人工排查线索），只是不再触发展开。
+    #[serde(default = "default_true")]
+    pub enable_rework_loop: bool,
+
+    /// 单个 mission 允许的返工波次总数。每次 cascade 展开消费 1 个预算单位；
+    /// 被拒绝的 defect（severity=minor / 重复 / 人工 dismiss）**不消耗**。
+    /// 用尽后写 `missions.rework_budget_exhausted_at`，后续 defect 直接 rejected，
+    /// mission 走正常终态判定而非无限循环。
+    #[serde(default = "default_max_total_rework_waves")]
+    pub max_total_rework_waves: u32,
+
+    /// 单条返工链（同一 `original_task_id`）允许的最大迭代数。原始节点 iteration=1，
+    /// 因此默认 3 = 最多返工 2 次。这一层专门挡 A 怪 B、B 怪 A 的互相甩锅震荡——
+    /// 总预算够但单点反复重跑同样是空转。
+    #[serde(default = "default_max_iterations_per_task")]
+    pub max_iterations_per_task: u32,
+
+    /// evaluator 打分低于 quality threshold 时是否自动开 defect 触发返工。
+    /// 关掉后 evaluator 退回"只记录不阻塞"的旧行为（postmortem §5 记录的
+    /// "评分行为没有任何下游 consumer"）。
+    #[serde(default = "default_true")]
+    pub rework_auto_trigger_evaluator: bool,
+
+    /// mission 内共享探查缓存：并行 agent 对未修改基线代码的重复只读探查
+    /// （list_files / glob / grep / read_file）记忆化，shell_exec 失败签名沉淀为
+    /// pitfall 注入后续 agent 的 prompt。
+    ///
+    /// 正确性由三重机制保证：`base_commit` 失配即失效、写过的路径进入该 agent
+    /// 本地 skip-list、write/edit/shell 一律不缓存。宁可 miss 也不返回过期内容。
+    #[serde(default = "default_true")]
+    pub enable_exploration_cache: bool,
 }
 
 /// FM-14: 审批策略；持久化到 config.json，前端在 Settings 里编辑。
@@ -326,6 +369,21 @@ fn default_agent_fallback_sticky() -> bool {
     true
 }
 
+// ---- 返工闭环默认值 ----
+// 三个 bool 开关共用：返工闭环 / evaluator 自动触发 / 探查缓存默认全开。
+fn default_true() -> bool {
+    true
+}
+// 5 波：够覆盖"一处 bug 连累两代下游"这类真实场景，又不至于让一个跑偏的
+// mission 无限烧 token。用尽即断路。
+fn default_max_total_rework_waves() -> u32 {
+    5
+}
+// 原始节点 iteration=1，所以 3 = 最多返工 2 次。
+fn default_max_iterations_per_task() -> u32 {
+    3
+}
+
 impl Default for ApprovalPolicy {
     fn default() -> Self {
         Self {
@@ -369,6 +427,11 @@ impl Default for AppConfig {
             allow_command_hooks: false,
             enable_explicit_merge_node: false,
             merge_verify_command: String::new(),
+            enable_rework_loop: default_true(),
+            max_total_rework_waves: default_max_total_rework_waves(),
+            max_iterations_per_task: default_max_iterations_per_task(),
+            rework_auto_trigger_evaluator: default_true(),
+            enable_exploration_cache: default_true(),
         }
     }
 }
@@ -439,6 +502,12 @@ pub struct ConfigResponse {
     // Explicit Merge Node v1
     pub enable_explicit_merge_node: bool,
     pub merge_verify_command: String,
+    // DAG 返工闭环
+    pub enable_rework_loop: bool,
+    pub max_total_rework_waves: u32,
+    pub max_iterations_per_task: u32,
+    pub rework_auto_trigger_evaluator: bool,
+    pub enable_exploration_cache: bool,
 }
 
 #[tauri::command]
@@ -463,6 +532,11 @@ pub fn get_config(app: tauri::AppHandle) -> Result<ConfigResponse, String> {
         allow_command_hooks: config.allow_command_hooks,
         enable_explicit_merge_node: config.enable_explicit_merge_node,
         merge_verify_command: config.merge_verify_command.clone(),
+        enable_rework_loop: config.enable_rework_loop,
+        max_total_rework_waves: config.max_total_rework_waves,
+        max_iterations_per_task: config.max_iterations_per_task,
+        rework_auto_trigger_evaluator: config.rework_auto_trigger_evaluator,
+        enable_exploration_cache: config.enable_exploration_cache,
     })
 }
 
@@ -502,6 +576,12 @@ pub struct UpdateConfigRequest {
     // Explicit Merge Node v1
     pub enable_explicit_merge_node: Option<bool>,
     pub merge_verify_command: Option<String>,
+    // DAG 返工闭环
+    pub enable_rework_loop: Option<bool>,
+    pub max_total_rework_waves: Option<u32>,
+    pub max_iterations_per_task: Option<u32>,
+    pub rework_auto_trigger_evaluator: Option<bool>,
+    pub enable_exploration_cache: Option<bool>,
 }
 
 #[tauri::command]
@@ -569,6 +649,30 @@ pub fn update_config(app: tauri::AppHandle, request: UpdateConfigRequest) -> Res
                 "AppConfig.merge_verify_command updated"
             );
             config.merge_verify_command = cmd.trim().to_string();
+        }
+        if let Some(v) = request.enable_rework_loop {
+            tracing::info!(
+                enable_rework_loop_was = config.enable_rework_loop,
+                enable_rework_loop_now = v,
+                "AppConfig.enable_rework_loop toggled"
+            );
+            config.enable_rework_loop = v;
+        }
+        if let Some(v) = request.max_total_rework_waves {
+            // 上限 50：远超任何合理 mission，只为挡住 UI 误填 1e9 之类的值把
+            // 断路器变成摆设。0 是合法的——等价于"允许提 defect 但从不展开"。
+            config.max_total_rework_waves = v.min(50);
+        }
+        if let Some(v) = request.max_iterations_per_task {
+            // 至少 2：原始节点自身就占 iteration=1，设成 1 会让任何返工都被拒，
+            // 与直接关掉 enable_rework_loop 等价却更难排查。
+            config.max_iterations_per_task = v.clamp(2, 20);
+        }
+        if let Some(v) = request.rework_auto_trigger_evaluator {
+            config.rework_auto_trigger_evaluator = v;
+        }
+        if let Some(v) = request.enable_exploration_cache {
+            config.enable_exploration_cache = v;
         }
         if let Some(lang) = request.language {
             // 仅接受白名单内的 BCP 47 tag，避免脏数据。

@@ -441,3 +441,83 @@ export function onApprovalResolved(
     callback(event.payload);
   });
 }
+
+// 返工闭环（迁移 044）事件。
+//
+// 四条事件都只表示"图变了"，不携带足以增量更新的完整信息——收到任一条后
+// 前端直接重拉 `getMissionDetail`，跟既有的 `task-status-changed` 处理方式
+// 一致。之所以不做增量：一次返工展开会同时新建 N 个节点、重连 M 条边、
+// 置灰 K 个旧节点，用增量拼出来的图和后端事务里那张图是否一致，需要前端
+// 复刻一遍 cascade 算法才能保证——那是把同一份逻辑写两遍。
+
+export interface DefectReportedPayload {
+  missionId: string;
+  defectId: string;
+  targetTaskId: string;
+  reporterTaskId: string | null;
+  source: string;
+  severity: string;
+}
+
+export function onDefectReported(
+  callback: (payload: DefectReportedPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<DefectReportedPayload>("defect-reported", (event) => {
+    callback(event.payload);
+  });
+}
+
+export interface ReworkWaveSpawnedPayload {
+  missionId: string;
+  waveId: string;
+  defectId: string;
+  /** 被返工节点的新克隆；UI 可以直接把选中态挪过去。 */
+  rootCloneId: string;
+  clonedTaskIds: string[];
+  supersededTaskIds: string[];
+  wavesUsed: number;
+  maxWaves: number;
+}
+
+export function onReworkWaveSpawned(
+  callback: (payload: ReworkWaveSpawnedPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<ReworkWaveSpawnedPayload>("rework-wave-spawned", (event) => {
+    callback(event.payload);
+  });
+}
+
+export interface DefectRejectedPayload {
+  missionId: string;
+  defectId: string;
+  targetTaskId: string;
+  /** 例如 `budget_exhausted` / `target_superseded` / 用户填的否决理由。 */
+  reason: string;
+}
+
+/**
+ * defect 被否决（准入规则判的，或用户点了 Dismiss）。
+ *
+ * 单独一条通道而非并入 `rework-wave-spawned`：拒绝**不**改变 DAG，
+ * 前端只该在 defect 面板上标一行，不该触发整图重取。
+ */
+export function onDefectRejected(
+  callback: (payload: DefectRejectedPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<DefectRejectedPayload>("defect-rejected", (event) => {
+    callback(event.payload);
+  });
+}
+
+/**
+ * 旧节点被取代。复用 `TaskStatusChangedPayload` 的形状（后端就是这么发的），
+ * `to` 恒为 `"superseded"`——注意这**不是**一个 TaskStatus，节点真实的 status
+ * 保持不变，只是 `superseded_by` 被填上了。
+ */
+export function onTaskSuperseded(
+  callback: (payload: TaskStatusChangedPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<TaskStatusChangedPayload>("task-superseded", (event) => {
+    callback(event.payload);
+  });
+}

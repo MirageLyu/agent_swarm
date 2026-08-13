@@ -106,6 +106,7 @@
 }
 
 .revisionBtn,
+.reworkBtn,
 .dismissBtn {
   appearance: none;
   border: none;
@@ -125,6 +126,17 @@
 
 .revisionBtn:hover {
   background: rgba(255, 159, 10, 0.2);
+}
+
+/* 用 accent 而不是 warning：它和旁边的 Request revision 不是同一个量级的
+   动作（会重跑节点并级联下游），配成同色会让人以为是它的近义词。 */
+.reworkBtn {
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  color: var(--color-accent);
+}
+
+.reworkBtn:hover {
+  background: color-mix(in srgb, var(--color-accent) 24%, transparent);
 }
 
 .dismissBtn {

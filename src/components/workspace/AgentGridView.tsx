@@ -16,10 +16,12 @@ export const AgentGridView = memo(function AgentGridView({
   onFocusAgent,
 }: AgentGridViewProps) {
   const count = Math.min(agents.length, 20);
+  // FR-02.4: >4 时切到"固定行高 + 滚动"，避免 5 个以上 agent 被压成条。
+  const scrollable = agents.length > 4;
 
   return (
     <div
-      className={styles.grid}
+      className={`${styles.grid} ${scrollable ? styles.gridScroll : ""}`}
       data-count={String(count)}
     >
       {agents.map((agent) => (

@@ -9,6 +9,7 @@ pub mod conflict_resolver;
 pub mod delivery;
 mod engine;
 pub mod evaluator;
+pub mod exploration_cache;
 pub mod fallback;
 pub mod guardrail;
 pub mod hooks;
@@ -23,11 +24,16 @@ pub mod preflight_perf;
 pub mod recovery_log;
 mod registry;
 pub mod report_generator;
+pub mod rework;
+/// 返工闭环的端到端 harness（真 git + 真 DB + 脚本化 agent），只在测试构建里存在。
+#[cfg(test)]
+mod rework_e2e;
 pub mod roles;
 pub mod runtime_env;
 pub mod scheduler;
 pub mod streaming_tool_executor;
 pub mod task_contract;
+pub mod tick;
 pub mod tool_result_policy;
 pub mod tool_summarizer;
 mod types;

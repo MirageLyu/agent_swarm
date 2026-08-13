@@ -7,6 +7,7 @@ import { ApprovalPolicySection } from "../components/approval";
 import { DeveloperSection } from "../components/settings/DeveloperSection";
 import { DiagnosticsSection } from "../components/settings/DiagnosticsSection";
 import { LanguageSection } from "../components/settings/LanguageSection";
+import { ReworkSection } from "../components/settings/ReworkSection";
 import {
   commands,
   type ConfigResponse,
@@ -361,6 +362,9 @@ export function SettingsView() {
 
       <LanguageSection />
       <ApprovalPolicySection />
+      {/* 排在 Diagnostics/Developer 之前：返工闭环默认开着，是正常交付路径的
+          一部分，不是调试开关。放到 Developer 里会让人以为可以不管它。 */}
+      <ReworkSection />
       <DiagnosticsSection />
       <DeveloperSection />
 

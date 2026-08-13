@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Button } from "../ui";
 import type { ReviewAction } from "../../ipc";
 import styles from "./ReviewActionBar.module.css";
@@ -10,6 +11,7 @@ interface ReviewActionBarProps {
 }
 
 export function ReviewActionBar({ currentStatus, disabled, onAction }: ReviewActionBarProps) {
+  const { t } = useTranslation("review");
   const [showRevisionDialog, setShowRevisionDialog] = useState(false);
   const [comment, setComment] = useState("");
 
@@ -26,7 +28,7 @@ export function ReviewActionBar({ currentStatus, disabled, onAction }: ReviewAct
       <div className={styles.bar}>
         {currentStatus && (
           <span className={styles.statusText}>
-            Status: {currentStatus === "approved" ? "Approved" : currentStatus === "rejected" ? "Rejected" : "Revision Requested"}
+            {t("action.statusLabel", { status: t(`action.status.${currentStatus}`) })}
           </span>
         )}
 
@@ -36,7 +38,7 @@ export function ReviewActionBar({ currentStatus, disabled, onAction }: ReviewAct
           disabled={disabled}
           onClick={() => onAction("rejected")}
         >
-          Reject
+          {t("action.reject")}
         </Button>
 
         <Button
@@ -45,7 +47,7 @@ export function ReviewActionBar({ currentStatus, disabled, onAction }: ReviewAct
           disabled={disabled}
           onClick={() => setShowRevisionDialog(true)}
         >
-          Request Revision
+          {t("action.requestRevision")}
         </Button>
 
         <Button
@@ -54,24 +56,24 @@ export function ReviewActionBar({ currentStatus, disabled, onAction }: ReviewAct
           disabled={disabled}
           onClick={() => onAction("approved")}
         >
-          Approve
+          {t("action.approve")}
         </Button>
       </div>
 
       {showRevisionDialog && (
         <div className={styles.dialogOverlay} onClick={() => setShowRevisionDialog(false)}>
           <div className={styles.dialogContent} onClick={(e) => e.stopPropagation()}>
-            <div className={styles.dialogTitle}>Request Revision</div>
+            <div className={styles.dialogTitle}>{t("action.revisionDialog.title")}</div>
             <textarea
               className={styles.dialogTextarea}
-              placeholder="Describe what changes are needed..."
+              placeholder={t("action.revisionDialog.placeholder")}
               value={comment}
               onChange={(e) => setComment(e.target.value)}
               autoFocus
             />
             <div className={styles.dialogActions}>
               <Button variant="ghost" size="sm" onClick={() => setShowRevisionDialog(false)}>
-                Cancel
+                {t("action.revisionDialog.cancel")}
               </Button>
               <Button
                 variant="primary"
@@ -79,7 +81,7 @@ export function ReviewActionBar({ currentStatus, disabled, onAction }: ReviewAct
                 disabled={!comment.trim()}
                 onClick={handleRevisionSubmit}
               >
-                Submit
+                {t("action.revisionDialog.submit")}
               </Button>
             </div>
           </div>

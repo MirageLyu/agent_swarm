@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import type { ReviewAction, MissionAgentInfo } from "../../ipc/commands";
 import styles from "./ReviewFilterBar.module.css";
 
@@ -22,6 +23,7 @@ export function ReviewFilterBar({
   onApproveAll,
   onMergeAll,
 }: ReviewFilterBarProps) {
+  const { t } = useTranslation("review");
   const allCount = agents.length;
   const approvedCount = agents.filter(
     (a) => reviewStatuses[a.id] === "approved",
@@ -29,9 +31,9 @@ export function ReviewFilterBar({
   const needsReviewCount = allCount - approvedCount;
 
   const tabs: { id: ReviewFilter; label: string; count: number }[] = [
-    { id: "all", label: "All", count: allCount },
-    { id: "needs_review", label: "Needs Review", count: needsReviewCount },
-    { id: "approved", label: "Approved", count: approvedCount },
+    { id: "all", label: t("filter.all"), count: allCount },
+    { id: "needs_review", label: t("filter.needsReview"), count: needsReviewCount },
+    { id: "approved", label: t("filter.approved"), count: approvedCount },
   ];
 
   return (
@@ -51,7 +53,11 @@ export function ReviewFilterBar({
       </div>
 
       <span className={styles.summary}>
-        {totalFiles} files changed · {approvedCount} approved · {needsReviewCount} needs review
+        {t("filter.summary", {
+          files: totalFiles,
+          approved: approvedCount,
+          needsReview: needsReviewCount,
+        })}
       </span>
 
       <div className={styles.actions}>
@@ -61,14 +67,14 @@ export function ReviewFilterBar({
           disabled={needsReviewCount === 0}
           type="button"
         >
-          Approve All
+          {t("filter.approveAll")}
         </button>
         <button
           className={styles.mergeBtn}
           onClick={onMergeAll}
           type="button"
         >
-          Merge All
+          {t("filter.mergeAll")}
         </button>
       </div>
     </div>

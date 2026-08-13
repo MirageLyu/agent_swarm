@@ -75,6 +75,65 @@
   min-width: 0;
 }
 
+/* 返工闭环（迁移 044）：被取代的节点。
+
+   刻意只做"去饱和 + 降透明"，不换边框颜色也不加图标：它的 status 边框
+   （completed 绿 / failed 红）是真实历史，仍然该看得见。被 supersede 不是
+   一种新状态，是"这一版不再算数"——视觉上要像一张褪色的旧照片，而不是像
+   一个新的错误态。 */
+.node.superseded {
+  opacity: 0.35;
+  filter: grayscale(0.8);
+}
+
+/* 置灰节点仍可点击查看历史（这是审计价值所在），但 hover 不该像活跃节点那样
+   高亮抢注意力。 */
+.node.superseded:hover {
+  border-color: var(--color-border);
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.06);
+  opacity: 0.55;
+}
+
+/* `#N` 迭代徽章：第 2 次及以后的尝试。 */
+.iterationBadge {
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 600;
+  padding: 2px 5px;
+  border-radius: var(--radius-sm);
+  color: #c2410c; /* orange-700 */
+  background: rgba(249, 115, 22, 0.12);
+  border: 1px solid rgba(249, 115, 22, 0.35);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 未决 defect 徽章。挂在**被投诉方**——用户找的是"哪个节点有问题"。 */
+.defectBadge {
+  flex-shrink: 0;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  border-radius: 8px;
+  color: #fff;
+  background: var(--color-warning);
+  font-variant-numeric: tabular-nums;
+}
+
+.defectBadge[data-severity="blocking"] {
+  background: var(--color-error);
+}
+
+.defectBadge[data-severity="minor"] {
+  background: var(--color-text-tertiary);
+}
+
 .menuTrigger {
   margin-left: auto;
   flex-shrink: 0;
@@ -124,6 +183,17 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
+}
+
+/* FR-05.7: Agent 名 + 费用靠右成组。节点固定 200px 宽，左半区（role/复杂度/
+   artifact）优先级更高，所以右半区允许被压缩到 0 并各自 ellipsis。 */
+.metaRight {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  min-width: 0;
 }
 
 .complexity {
@@ -131,6 +201,7 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
+  flex-shrink: 0;
 }
 
 .agentTag {
@@ -140,6 +211,25 @@
   background: var(--color-bg-secondary);
   padding: 1px 4px;
   border-radius: 3px;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: help;
+}
+
+/* FR-05.7: 费用标签。用 tnum 等宽数字，避免节点间数字宽度跳动。 */
+.costTag {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  font-feature-settings: "tnum" on;
+  color: var(--color-text-secondary);
+  background: var(--color-bg-secondary);
+  padding: 1px 4px;
+  border-radius: 3px;
+  white-space: nowrap;
+  cursor: help;
 }
 
 .artifactPill {
@@ -152,6 +242,7 @@
   padding: 1px 6px;
   border-radius: 999px;
   cursor: help;
+  flex-shrink: 0;
 }
 
 /* `.tooltip` 已迁移到 TaskNodeTooltip.module.css —— 通过 React Portal 渲染到

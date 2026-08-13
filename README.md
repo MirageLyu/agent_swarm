@@ -45,7 +45,7 @@ You stay in the loop at the **decisions** that matter (signing the Contract, app
 | FM-06 Runtime Intervention | ✅ | Sticky-note injection + checkpoint pause/resume |
 | FM-07 Planner UX | ✅ | DAG zoom/pan/fit + planner streaming output |
 | FM-08 Mission Lifecycle | ✅ | Delete / stop / restart (full or failed-only) |
-| FM-09 UI Polish | 📋 | Topbar metrics, command palette, sidebar agent list (partial) |
+| FM-09 UI Polish | ✅ | Topbar metrics, agent grid + terminal panes, DAG drag/detail panel, sidebar agent list, command palette, review filters/grouping, editable settings |
 | FM-10 Pre-flight & Contract | ✅ | Multi-turn clarification → structured Contract |
 | FM-11 Evaluator Agent | ✅ | Auto code review + line annotations + quality scoring + auto-fix |
 | FM-12 Mission Report | ✅ | Executive summary + decisions + evaluator diff + markdown export |
@@ -134,14 +134,15 @@ The follow-up chat at the bottom of the Mission view lets you:
 ```
 ┌──────────────────── Tauri main process (Rust) ────────────────────┐
 │                                                                    │
-│   commands/   ← IPC layer (≈ 50 commands)                          │
+│   commands/   ← IPC layer (≈ 86 commands)                          │
 │   agent/      ← AgentEngine, Planner, Evaluator, Scheduler,        │
 │                 Approval coordinator + gate, Report generator      │
 │   git/        ← WorktreeManager (frontier merge, 3-layer conflict) │
-│   tools/      ← Built-in tools (read_file, write_file, shell_exec, │
-│                 publish_artifact, fetch_url)                       │
+│   tools/      ← Built-in tools (read_file, write_file, edit_file,  │
+│                 grep, glob, list_files, shell_exec, fetch_url,     │
+│                 publish_artifact, todo_write, …)                   │
 │   llm/        ← Provider abstraction (Anthropic + OpenAI-compat)   │
-│   db/         ← SQLite + 22 migrations                             │
+│   db/         ← SQLite + 39 migrations                             │
 │                                                                    │
 └────────────────────────────┬───────────────────────────────────────┘
                              │ Tauri IPC (commands + events)
@@ -166,7 +167,7 @@ Detailed module documentation lives under [`docs/requirements/`](docs/requiremen
 # Backend
 cd src-tauri
 cargo check                 # fast type check
-cargo test --lib            # 345+ tests, all in-memory
+cargo test --lib            # 780+ tests, all in-memory
 cargo build --release       # release build (~1m on M-series Mac)
 
 # Frontend
@@ -214,8 +215,8 @@ small set of conventions that contributors should respect:
   intentionally not used to avoid split-brain state between processes.
 - **Namespace by user contact surface**, not by code module
   (`common` / `nav` / `settings` / `mission` / `workspace` / `report` /
-  `approval` / `insights` / `preflight` / `errors`). Avoid nesting deeper
-  than three levels — if you need more, you usually picked the wrong
+  `approval` / `insights` / `preflight` / `errors` / `review`). Avoid nesting
+  deeper than three levels — if you need more, you usually picked the wrong
   namespace.
 - **Add a string** by editing both `src/i18n/locales/en-US.json` and
   `src/i18n/locales/zh-CN.json` (English is the fallback, so add it first),

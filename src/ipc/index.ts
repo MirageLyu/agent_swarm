@@ -45,6 +45,13 @@ export type {
   ResolveAllApprovalsRequest,
   ResolveAllApprovalsResponse,
   UpdateApprovalPolicyRequest,
+  DefectSource,
+  DefectSeverity,
+  DefectStatus,
+  DefectReport,
+  ReworkSummary,
+  ExplorationCacheStats,
+  RequestReworkResponse,
 } from "./commands";
 export {
   onAgentEvent,
@@ -57,6 +64,10 @@ export {
   onEvaluationComplete,
   onApprovalRequested,
   onApprovalResolved,
+  onDefectReported,
+  onDefectRejected,
+  onReworkWaveSpawned,
+  onTaskSuperseded,
 } from "./events";
 export type {
   AgentEventPayload,
@@ -69,4 +80,7 @@ export type {
   EvaluationCompletePayload,
   ApprovalRequestedPayload,
   ApprovalResolvedPayload,
+  DefectReportedPayload,
+  DefectRejectedPayload,
+  ReworkWaveSpawnedPayload,
 } from "./events";

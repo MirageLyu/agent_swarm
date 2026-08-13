@@ -1323,6 +1323,153 @@ const MIGRATIONS: &[(&str, &str)] = &[
         PRAGMA foreign_keys=ON;
         "#,
     ),
+    // 返工闭环 —— 让「下游发现上游有问题」这件事有一条落地通道。
+    //
+    // 拓扑选择：逻辑有环、物理无环。返工不画反向边，而是把被投诉的节点连同它
+    // 所有已经跑过的下游一起 **克隆** 成新节点（T → T#2），旧节点打上
+    // `superseded_by` 退居审计位。DAG 因此始终无环，布局算法、三处 plan-time
+    // 环检测、5 处 root 查询、2 处递归 CTE 全都不用改。
+    //
+    // 为什么 `superseded` 不做成 task status：它是正交维度而非状态。T#1 确实是
+    // completed 的（跑完了、有 commit、有 artifact），只是不再被采信。做成状态会让
+    // 所有「这任务跑完没有」的查询失真，而且 tasks 表有 16 个 ALTER 加的列 +
+    // task_handoff_packets 的复合外键依赖 042 建的唯一索引，重建代价高、收益为零。
+    //
+    // defect 溯源边只存在 task_defect_reports 里，**不进 task_dependencies** ——
+    // 前端把它渲染成 overlay 虚线，永不参与布局计算。这是「物理无环」的构造性保证。
+    (
+        "044_rework_plane",
+        r#"
+        ALTER TABLE tasks ADD COLUMN original_task_id TEXT;
+        ALTER TABLE tasks ADD COLUMN iteration INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE tasks ADD COLUMN superseded_by TEXT;
+        ALTER TABLE tasks ADD COLUMN rework_reason TEXT;
+
+        CREATE INDEX IF NOT EXISTS idx_tasks_original
+            ON tasks(original_task_id, iteration);
+        CREATE INDEX IF NOT EXISTS idx_tasks_active
+            ON tasks(mission_id, superseded_by, status);
+
+        CREATE TABLE IF NOT EXISTS task_defect_reports (
+            id TEXT PRIMARY KEY,
+            mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+            target_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+            reporter_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+            source TEXT NOT NULL
+                CHECK (source IN ('downstream_agent', 'evaluator', 'human',
+                                  'merge_conflict', 'verify_failure')),
+            severity TEXT NOT NULL DEFAULT 'blocking'
+                CHECK (severity IN ('blocking', 'major', 'minor')),
+            artifact_ref TEXT,
+            evidence TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open'
+                CHECK (status IN ('open', 'accepted', 'rejected', 'resolved')),
+            rejection_reason TEXT,
+            resolution_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            resolved_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_defects_open
+            ON task_defect_reports(mission_id, status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_defects_target
+            ON task_defect_reports(target_task_id, status);
+
+        CREATE TABLE IF NOT EXISTS rework_waves (
+            id TEXT PRIMARY KEY,
+            mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+            defect_id TEXT NOT NULL REFERENCES task_defect_reports(id) ON DELETE CASCADE,
+            root_task_id TEXT NOT NULL,
+            cloned_task_ids TEXT NOT NULL DEFAULT '[]',
+            superseded_task_ids TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_rework_waves_mission
+            ON rework_waves(mission_id, created_at);
+
+        ALTER TABLE missions ADD COLUMN rework_waves_used INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE missions ADD COLUMN rework_budget_exhausted_at TEXT;
+        "#,
+    ),
+    // 并行 agent 的共享探查缓存 —— 同一个 mission 里多个 agent 各自扫同一个代码库、
+    // 各自踩同一个环境坑，是实测中最大的一块重复开销。
+    //
+    // 三种 kind：
+    // - tool_memo: 只读工具（list_files/glob/grep/read_file）的结果记忆化。
+    //   失效靠 base_commit —— merge 推进主分支后旧条目自然失配，宁可 miss 也不返回过期内容。
+    // - pitfall:   shell_exec 非零退出时自动沉淀，让后来的 agent 不用重撞同一个坑。
+    // - env_fact:  mission 启动时从既有 preflight 探测结果 seed 一次（build/test 命令等）。
+    (
+        "045_exploration_cache",
+        r#"
+        CREATE TABLE IF NOT EXISTS mission_exploration_cache (
+            id TEXT PRIMARY KEY,
+            mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL
+                CHECK (kind IN ('tool_memo', 'pitfall', 'env_fact')),
+            cache_key TEXT NOT NULL,
+            base_commit TEXT NOT NULL DEFAULT '',
+            tool_name TEXT,
+            payload TEXT NOT NULL,
+            digest TEXT NOT NULL DEFAULT '',
+            producer_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+            hit_count INTEGER NOT NULL DEFAULT 0,
+            bytes_saved INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            last_hit_at TEXT
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_exploration_cache_key
+            ON mission_exploration_cache(mission_id, kind, cache_key, base_commit);
+        CREATE INDEX IF NOT EXISTS idx_exploration_cache_digest
+            ON mission_exploration_cache(mission_id, kind, hit_count DESC);
+        "#,
+    ),
+    // agent_events.kind 加 5 个返工/缓存相关取值。SQLite 不支持 ALTER CHECK，必须重建表。
+    //
+    // 模板取自 041（最近一次重建），**不是** 040 —— 041 补了 context_stats /
+    // assistant_text 两个 kind，照抄 040 会把它们丢掉。
+    (
+        "046_rework_event_kinds",
+        r#"
+        PRAGMA foreign_keys=OFF;
+
+        CREATE TABLE agent_events_new (
+            id TEXT PRIMARY KEY,
+            agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+            step INTEGER NOT NULL DEFAULT 0,
+            kind TEXT NOT NULL
+                CHECK (kind IN (
+                    'llm_call', 'tool_use', 'tool_result', 'checkpoint',
+                    'error', 'message', 'status_change', 'review',
+                    'system_hint', 'guardrail_pass', 'guardrail_fail',
+                    'guardrail_summary', 'note_applied',
+                    'tool_progress', 'tool_summary', 'compact', 'todo_update',
+                    'recovery_attempt', 'recovery_succeeded',
+                    'hook_executed', 'hook_inject', 'hook_prevented',
+                    'tool_result_policy', 'contract_pass', 'contract_fail',
+                    'context_stats', 'assistant_text',
+                    'defect_reported', 'defect_received', 'rework_spawned',
+                    'cache_hit', 'cache_seeded'
+                )),
+            content TEXT NOT NULL DEFAULT '',
+            meta TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        INSERT INTO agent_events_new (id, agent_id, step, kind, content, meta, created_at)
+            SELECT id, agent_id, step, kind, content, meta, created_at FROM agent_events;
+
+        DROP TABLE agent_events;
+        ALTER TABLE agent_events_new RENAME TO agent_events;
+
+        CREATE INDEX IF NOT EXISTS idx_agent_events_agent ON agent_events(agent_id, created_at);
+
+        PRAGMA foreign_keys=ON;
+        "#,
+    ),
 ];
 
 pub fn run(conn: &Connection) -> Result<()> {
@@ -1372,10 +1519,7 @@ fn rename_legacy_migration_records(conn: &Connection) -> Result<()> {
             [new_name, old_name],
         )?;
         // 若两个名字都在（例如手工修过库），删掉旧的那条，避免留下孤儿记录。
-        conn.execute(
-            "DELETE FROM schema_migrations WHERE name = ?1",
-            [old_name],
-        )?;
+        conn.execute("DELETE FROM schema_migrations WHERE name = ?1", [old_name])?;
     }
 
     Ok(())
@@ -2321,6 +2465,448 @@ mod mission_delivery_plane_migration_tests {
         assert!(
             invalid_stale.is_err(),
             "mission_deliveries.stale must reject non-boolean values"
+        );
+    }
+}
+
+#[cfg(test)]
+mod rework_plane_migration_tests {
+    //! 回归测试：044-046 引入返工闭环 + 并行去重的 schema。
+    //!
+    //! 覆盖：
+    //! - 044: tasks 新增 4 列（original_task_id/iteration/superseded_by/rework_reason）
+    //!        + 3 张表（task_defect_reports/rework_waves）+ missions 2 列
+    //! - 045: mission_exploration_cache
+    //! - 046: agent_events.kind 扩展（5 个新 kind，保留 041 的 context_stats/assistant_text）
+    //! - 既有数据完整性：旧 mission/task 在迁移后 iteration=1 / superseded_by=NULL
+    use super::run;
+    use rusqlite::Connection;
+
+    #[test]
+    fn migration_044_adds_rework_columns_and_tables() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        run(&conn).unwrap();
+
+        // tasks 新增 4 列（默认值验证）
+        conn.execute(
+            "INSERT INTO missions (id, title, description, status) VALUES ('m1', 'Test', '', 'draft')",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO tasks (id, mission_id, title, description, status)
+             VALUES ('t1', 'm1', 'Original task', 'Do work', 'completed')",
+            [],
+        )
+        .unwrap();
+        let (original_task_id, iteration, superseded_by): (Option<String>, i64, Option<String>) =
+            conn.query_row(
+                "SELECT original_task_id, iteration, superseded_by FROM tasks WHERE id = 't1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(original_task_id, None);
+        assert_eq!(iteration, 1);
+        assert_eq!(superseded_by, None);
+
+        // task_defect_reports 表存在且 CHECK 约束生效
+        let valid_defect = conn.execute(
+            "INSERT INTO task_defect_reports
+               (id, mission_id, target_task_id, source, severity, description, status)
+             VALUES ('d1', 'm1', 't1', 'downstream_agent', 'blocking', 'Test defect', 'open')",
+            [],
+        );
+        assert!(valid_defect.is_ok());
+
+        let invalid_source = conn.execute(
+            "INSERT INTO task_defect_reports
+               (id, mission_id, target_task_id, source, severity, description, status)
+             VALUES ('d2', 'm1', 't1', 'invalid_source', 'blocking', 'Test', 'open')",
+            [],
+        );
+        assert!(
+            invalid_source.is_err(),
+            "defect.source must respect CHECK constraint"
+        );
+
+        // rework_waves 表存在
+        let wave = conn.execute(
+            "INSERT INTO rework_waves (id, mission_id, defect_id, root_task_id)
+             VALUES ('w1', 'm1', 'd1', 't1')",
+            [],
+        );
+        assert!(wave.is_ok());
+
+        // missions 新增 2 列
+        let (waves_used, exhausted_at): (i64, Option<String>) = conn.query_row(
+            "SELECT rework_waves_used, rework_budget_exhausted_at FROM missions WHERE id = 'm1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(waves_used, 0);
+        assert_eq!(exhausted_at, None);
+    }
+
+    #[test]
+    fn migration_045_adds_exploration_cache() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        run(&conn).unwrap();
+
+        conn.execute(
+            "INSERT INTO missions (id, title, description, status) VALUES ('m1', 'Test', '', 'draft')",
+            [],
+        ).unwrap();
+
+        // tool_memo 类型可插入
+        let memo = conn.execute(
+            "INSERT INTO mission_exploration_cache
+               (id, mission_id, kind, cache_key, base_commit, payload, digest)
+             VALUES ('c1', 'm1', 'tool_memo', 'abc123', 'abcdef0', 'result', 'short')",
+            [],
+        );
+        assert!(memo.is_ok());
+
+        // pitfall 类型可插入
+        let pitfall = conn.execute(
+            "INSERT INTO mission_exploration_cache
+               (id, mission_id, kind, cache_key, base_commit, payload, digest)
+             VALUES ('c2', 'm1', 'pitfall', 'build_fail', '', 'stderr...', 'build failed')",
+            [],
+        );
+        assert!(pitfall.is_ok());
+
+        // env_fact 类型可插入
+        let env_fact = conn.execute(
+            "INSERT INTO mission_exploration_cache
+               (id, mission_id, kind, cache_key, base_commit, payload, digest)
+             VALUES ('c3', 'm1', 'env_fact', 'test_command', '', 'npm test', 'npm test')",
+            [],
+        );
+        assert!(env_fact.is_ok());
+
+        // 无效 kind 被拒
+        let invalid = conn.execute(
+            "INSERT INTO mission_exploration_cache
+               (id, mission_id, kind, cache_key, base_commit, payload, digest)
+             VALUES ('c4', 'm1', 'invalid_kind', 'key', '', 'data', 'digest')",
+            [],
+        );
+        assert!(invalid.is_err(), "cache.kind must respect CHECK constraint");
+
+        // 唯一索引生效
+        let dup = conn.execute(
+            "INSERT INTO mission_exploration_cache
+               (id, mission_id, kind, cache_key, base_commit, payload, digest)
+             VALUES ('c1x', 'm1', 'tool_memo', 'abc123', 'abcdef0', 'result', 'short')",
+            [],
+        );
+        assert!(
+            dup.is_err(),
+            "idx_exploration_cache_key must enforce uniqueness"
+        );
+    }
+
+    #[test]
+    fn migration_046_extends_agent_events_kinds() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        run(&conn).unwrap();
+
+        conn.execute(
+            "INSERT INTO missions (id, title, description, status) VALUES ('m1', 'Test', '', 'draft')",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO tasks (id, mission_id, title, description, status)
+             VALUES ('t1', 'm1', 'Task', 'Work', 'running')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO agents (id, name, task_id, status)
+             VALUES ('a1', 'agent-1', 't1', 'running')",
+            [],
+        )
+        .unwrap();
+
+        // 041 引入的 context_stats / assistant_text 仍然可用（证明用的是 041 而非 040 模板）
+        let context_stats = conn.execute(
+            "INSERT INTO agent_events (id, agent_id, step, kind, content)
+             VALUES ('e1', 'a1', 1, 'context_stats', '{}')",
+            [],
+        );
+        assert!(
+            context_stats.is_ok(),
+            "context_stats from 041 must still be valid"
+        );
+
+        let assistant_text = conn.execute(
+            "INSERT INTO agent_events (id, agent_id, step, kind, content)
+             VALUES ('e2', 'a1', 2, 'assistant_text', 'text')",
+            [],
+        );
+        assert!(
+            assistant_text.is_ok(),
+            "assistant_text from 041 must still be valid"
+        );
+
+        // 046 新增的 5 个 kind
+        for (i, kind) in [
+            "defect_reported",
+            "defect_received",
+            "rework_spawned",
+            "cache_hit",
+            "cache_seeded",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let res = conn.execute(
+                "INSERT INTO agent_events (id, agent_id, step, kind, content)
+                 VALUES (?1, 'a1', ?2, ?3, 'data')",
+                &[
+                    &format!("e_new_{i}"),
+                    &(i as i64 + 10).to_string(),
+                    &kind.to_string(),
+                ],
+            );
+            assert!(res.is_ok(), "046 kind '{kind}' must be insertable");
+        }
+
+        // 无效 kind 被拒
+        let invalid = conn.execute(
+            "INSERT INTO agent_events (id, agent_id, step, kind, content)
+             VALUES ('e99', 'a1', 99, 'invalid_kind', 'data')",
+            [],
+        );
+        assert!(
+            invalid.is_err(),
+            "agent_events.kind must reject unknown values"
+        );
+    }
+
+    #[test]
+    fn old_data_compatibility() {
+        // 模拟一个已有数据的 043 库升级到 044-046
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        run(&conn).unwrap();
+
+        conn.execute(
+            "INSERT INTO missions (id, title, description, status) VALUES ('m_old', 'Old Mission', '', 'completed')",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO tasks (id, mission_id, title, description, status)
+             VALUES ('t_old', 'm_old', 'Old Task', 'Work', 'completed')",
+            [],
+        )
+        .unwrap();
+
+        // 既有 task 默认值验证
+        let (iteration, superseded_by): (i64, Option<String>) = conn
+            .query_row(
+                "SELECT iteration, superseded_by FROM tasks WHERE id = 't_old'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(iteration, 1, "existing tasks must default to iteration=1");
+        assert_eq!(
+            superseded_by, None,
+            "existing tasks must have superseded_by=NULL"
+        );
+
+        // 既有 mission 预算默认为 0
+        let waves_used: i64 = conn
+            .query_row(
+                "SELECT rework_waves_used FROM missions WHERE id = 'm_old'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(waves_used, 0);
+    }
+
+    /// AC-8：真·迁移兼容。
+    ///
+    /// 上面那个 `old_data_compatibility` 先跑完全部迁移再插数据，测的是"新库里
+    /// 的默认值"，**不是**"旧数据被迁移之后还对不对"——044 如果写成
+    /// `ADD COLUMN iteration INTEGER NOT NULL DEFAULT 1` 之外的任何形式，
+    /// 它照样能过。这里按 `setup_db_pre_041` 的老办法造一个真正的 043 库：
+    /// 先只跑到 043，把数据插进去，再跑 044-046。
+    ///
+    /// 断言的重点是 frontier 逐行一致。frontier 决定"哪些分支合进 main"，
+    /// 是这次改动里唯一一个既被返工平面重写、又被每个旧 mission 依赖的查询；
+    /// 它要是对旧数据变了行为，交付结果就会静默改变，而没有任何测试会红。
+    fn setup_db_pre_044() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE IF NOT EXISTS schema_migrations (
+                 name TEXT PRIMARY KEY,
+                 applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+             );",
+        )
+        .unwrap();
+        for (name, sql) in super::MIGRATIONS {
+            if *name == "044_rework_plane" {
+                break;
+            }
+            conn.execute_batch(sql).unwrap();
+            conn.execute("INSERT INTO schema_migrations (name) VALUES (?)", [*name])
+                .unwrap();
+        }
+        conn
+    }
+
+    /// 043 时代的 frontier 查询，逐字保留。
+    ///
+    /// 故意抄一份而不是调用 `queries::get_frontier_completed_tasks`——后者已经
+    /// 被改成带 `superseded_by IS NULL` 的新版，用它算"迁移前的期望值"就是拿
+    /// 新实现证明新实现，这个测试会变成一句空话。
+    fn frontier_pre_044(conn: &Connection, mission_id: &str) -> Vec<String> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT t.id
+                 FROM tasks t
+                 WHERE t.mission_id = ?1
+                   AND t.status = 'completed'
+                   AND NOT EXISTS (
+                     SELECT 1 FROM task_dependencies td
+                     JOIN tasks ts ON ts.id = td.task_id
+                     WHERE td.depends_on = t.id
+                       AND ts.status = 'completed'
+                   )
+                 ORDER BY t.completed_at ASC, t.id ASC",
+            )
+            .unwrap();
+        let rows = stmt
+            .query_map([mission_id], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        rows
+    }
+
+    #[test]
+    fn ac8_legacy_mission_survives_044_to_046_with_identical_frontier() {
+        let conn = setup_db_pre_044();
+
+        // 043 时代的库里不该有返工列——否则下面的"迁移前"根本不是迁移前。
+        assert!(
+            conn.query_row("SELECT superseded_by FROM tasks LIMIT 1", [], |_| Ok(()))
+                .is_err(),
+            "pre-044 fixture must not already have the rework columns"
+        );
+
+        conn.execute(
+            "INSERT INTO missions (id, title, description, status)
+             VALUES ('m_legacy', 'Legacy', 'Shipped before rework existed', 'completed')",
+            [],
+        )
+        .unwrap();
+
+        // 菱形 + 一个未完成的旁支，把 frontier 的两条规则都压到：
+        //   A→B, A→C, B→D, C→D 全 completed  → 只有 D 在 frontier
+        //   A→E 且 E 仍是 pending             → E 不算"已完成后继"，但也不进 frontier
+        for (id, status, done_at) in [
+            ("A", "completed", Some("2026-04-01 00:00:00")),
+            ("B", "completed", Some("2026-04-01 00:00:01")),
+            ("C", "completed", Some("2026-04-01 00:00:02")),
+            ("D", "completed", Some("2026-04-01 00:00:03")),
+            ("E", "pending", None),
+        ] {
+            conn.execute(
+                "INSERT INTO tasks (id, mission_id, title, description, status, assigned_agent_id, completed_at)
+                 VALUES (?1, 'm_legacy', ?1, 'legacy work', ?2, ?3, ?4)",
+                rusqlite::params![id, status, format!("ag-{id}"), done_at],
+            )
+            .unwrap();
+        }
+        for (child, parent) in [("B", "A"), ("C", "A"), ("D", "B"), ("D", "C"), ("E", "A")] {
+            conn.execute(
+                "INSERT INTO task_dependencies (task_id, depends_on) VALUES (?1, ?2)",
+                rusqlite::params![child, parent],
+            )
+            .unwrap();
+        }
+
+        // 046 重建 agent_events：旧事件必须原样活下来，包括 041 那两个 kind。
+        conn.execute(
+            "INSERT INTO agents (id, name, task_id, status) VALUES ('ag-A', 'agent-A', 'A', 'completed')",
+            [],
+        )
+        .unwrap();
+        for (i, kind) in ["tool_use", "context_stats", "assistant_text"]
+            .iter()
+            .enumerate()
+        {
+            conn.execute(
+                "INSERT INTO agent_events (id, agent_id, step, kind, content)
+                 VALUES (?1, 'ag-A', ?2, ?3, ?4)",
+                rusqlite::params![format!("e{i}"), i as i64, kind, format!("payload-{i}")],
+            )
+            .unwrap();
+        }
+
+        let frontier_before = frontier_pre_044(&conn, "m_legacy");
+        assert_eq!(frontier_before, vec!["D".to_string()]);
+
+        // ---- 迁移 ----
+        run(&conn).unwrap();
+
+        // 1. 既有行拿到正确的默认值（而不是 NULL iteration 之类）
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, iteration, original_task_id, superseded_by, rework_reason
+                 FROM tasks WHERE mission_id = 'm_legacy' ORDER BY id",
+            )
+            .unwrap();
+        let rows: Vec<(String, i64, Option<String>, Option<String>, Option<String>)> = stmt
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 5);
+        for (id, iteration, original, superseded, reason) in &rows {
+            assert_eq!(*iteration, 1, "{id}: legacy tasks are the first attempt");
+            assert_eq!(*original, None, "{id}: legacy tasks head their own chain");
+            assert_eq!(*superseded, None, "{id}: nothing supersedes legacy tasks");
+            assert_eq!(*reason, None, "{id}: legacy tasks were never reworked");
+        }
+
+        // 2. 046 的表重建没吃掉历史事件
+        let events: Vec<(String, String)> = conn
+            .prepare("SELECT kind, content FROM agent_events ORDER BY step")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            events,
+            vec![
+                ("tool_use".to_string(), "payload-0".to_string()),
+                ("context_stats".to_string(), "payload-1".to_string()),
+                ("assistant_text".to_string(), "payload-2".to_string()),
+            ],
+            "046 rebuilds agent_events; existing rows must come through untouched"
+        );
+
+        // 3. 主断言：新 frontier 查询在旧数据上逐行等于旧查询的结果
+        let frontier_after = crate::db::queries::get_frontier_completed_tasks(&conn, "m_legacy")
+            .unwrap()
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            frontier_after, frontier_before,
+            "AC-8: the rework-aware frontier must be row-for-row identical on legacy data"
         );
     }
 }

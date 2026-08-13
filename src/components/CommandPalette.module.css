@@ -106,3 +106,62 @@
   font-size: 13px;
   color: var(--color-text-tertiary);
 }
+
+/* FR-07.2: 模糊匹配命中的字符高亮。<mark> 默认黄底黑字，这里全部重置。 */
+.itemMatch {
+  background: none;
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
+/* runningMission 缺席时 Send Breadcrumb 置灰 —— 保留在列表里让用户知道有这个能力。 */
+.itemDisabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.itemDisabled:hover {
+  background: none;
+  color: var(--color-text-secondary);
+}
+
+.breadcrumbHint {
+  padding: 12px;
+  font-size: 12px;
+  color: var(--color-text-tertiary);
+  line-height: 1.5;
+}
+
+.breadcrumbError {
+  padding: 0 12px 12px;
+  font-size: 12px;
+  color: var(--color-error);
+}
+
+/* FR-07: 退场动画。closing 期间组件仍挂载 150ms，动画结束后由 JS 卸载。 */
+.overlayClosing {
+  animation: overlayOut 150ms var(--ease-out) forwards;
+}
+
+.paletteClosing {
+  animation: paletteOut 150ms var(--ease-out) forwards;
+}
+
+@keyframes overlayOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes paletteOut {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.96); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overlay,
+  .palette,
+  .overlayClosing,
+  .paletteClosing {
+    animation: none;
+  }
+}

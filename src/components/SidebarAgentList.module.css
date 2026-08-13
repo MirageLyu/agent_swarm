@@ -21,8 +21,13 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  width: calc(100% - 16px);
   padding: 5px 16px;
   margin: 0 8px;
+  border: none;
+  background: none;
+  text-align: left;
+  font: inherit;
   border-radius: 6px;
   font-size: 12px;
   color: var(--color-text-secondary);
@@ -32,6 +37,11 @@
 
 .agentRow:hover {
   background: var(--color-bg-hover);
+}
+
+.agentRow:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
 }
 
 .statusDot {
@@ -61,6 +71,17 @@
 
 .statusDot[data-status="failed"] {
   background: var(--color-error);
+}
+
+/* FR-06.2: cancelled 之前没有选择器，被用户主动 kill 的 agent 只剩一个透明的洞。
+   用灰点而非 error 红，区分"人为终止"和"跑挂了"。 */
+.statusDot[data-status="cancelled"] {
+  background: var(--color-text-tertiary);
+  opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .statusDot[data-status="running"] { animation: none; }
 }
 
 @keyframes pulse {

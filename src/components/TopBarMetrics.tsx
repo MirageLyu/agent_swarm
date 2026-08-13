@@ -1,10 +1,11 @@
 import { useEffect, useState, useRef, useCallback } from "react";
+import { useTranslation } from "react-i18next";
 import { commands } from "../ipc";
 import type { SchedulerStatus, MissionCostSummary } from "../ipc/commands";
 import { useTaskStore } from "../stores/task-store";
+import { COST_BUDGET_USD, costLevel } from "../utils/cost-budget";
 import styles from "./TopBarMetrics.module.css";
 
-const BUDGET = 30;
 const REFRESH_INTERVAL = 3000;
 
 function formatDuration(seconds: number): string {
@@ -13,14 +14,14 @@ function formatDuration(seconds: number): string {
   return `${m}m ${s}s`;
 }
 
-function costClass(cost: number): string {
-  const ratio = cost / BUDGET;
-  if (ratio >= 0.8) return styles.costDanger;
-  if (ratio >= 0.5) return styles.costWarning;
-  return styles.costNormal;
-}
+const COST_CLASS: Record<string, string> = {
+  danger: styles.costDanger,
+  warning: styles.costWarning,
+  normal: styles.costNormal,
+};
 
 export function TopBarMetrics() {
+  const { t } = useTranslation("nav");
   const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
   const [cost, setCost] = useState<MissionCostSummary | null>(null);
   const [elapsed, setElapsed] = useState(0);
@@ -71,9 +72,10 @@ export function TopBarMetrics() {
     }
   }, [activeMission]);
 
-  const isActive = !!(scheduler && (scheduler.active_agents > 0 || activeMission));
-
-  if (!isActive) return null;
+  // FR-01.3: 指标区域只在有活跃 Mission 时出现。scheduler.active_agents > 0
+  // 不作为显示条件——单跑 agent（无 mission）时这里既没有耗时基准也没有费用口径，
+  // 显示出来只会是 0m 0s / $0.00 的空壳。
+  if (!activeMission) return null;
 
   const totalAgents =
     scheduler ? scheduler.active_agents + scheduler.ready_tasks + scheduler.blocked_tasks : 0;
@@ -84,7 +86,7 @@ export function TopBarMetrics() {
     <div className={styles.metrics}>
       <div className={styles.badge}>
         <div className={styles.dot} />
-        Agents: <strong>{activeAgents}/{totalAgents}</strong>
+        {t("metrics.agents")} <strong>{activeAgents}/{totalAgents}</strong>
       </div>
       <div className={styles.badge}>
         <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
@@ -93,9 +95,9 @@ export function TopBarMetrics() {
         </svg>
         {formatDuration(elapsed)}
       </div>
-      <div className={`${styles.badge} ${costClass(totalCost)}`}>
+      <div className={`${styles.badge} ${COST_CLASS[costLevel(totalCost)]}`}>
         <span>$</span>
-        <strong>{totalCost.toFixed(2)}</strong> / ${BUDGET}
+        <strong>{totalCost.toFixed(2)}</strong> / ${COST_BUDGET_USD}
       </div>
     </div>
   );

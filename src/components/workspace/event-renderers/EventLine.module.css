@@ -5,11 +5,11 @@
   padding: 2px 0;
   white-space: pre-wrap;
   word-break: break-word;
-  animation: lineIn 120ms ease-out forwards;
+  animation: lineIn var(--duration-fast) ease-out forwards;
 }
 
 @keyframes lineIn {
-  from { opacity: 0; transform: translateY(2px); }
+  from { opacity: 0; transform: translateY(3px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
@@ -30,6 +30,10 @@
 .iconError { color: var(--color-error); }
 .iconWarn { color: var(--color-warning); }
 .iconAccent { color: var(--color-accent); }
+/* FR-03.2: tool_use 行整体走青色。变量由 AgentTerminalPane .container 提供，
+   在终端之外（如 ReviewView 复用 EventLine）回退到 accent。 */
+.iconTool { color: var(--color-terminal-tool, var(--color-accent)); }
+.rowToolUse .toolName { color: var(--color-terminal-tool, var(--color-accent)); }
 
 .body {
   flex: 1;
@@ -278,7 +282,7 @@
   flex-direction: column;
   gap: 2px;
   padding: 2px 0;
-  animation: lineIn 120ms ease-out forwards;
+  animation: lineIn var(--duration-fast) ease-out forwards;
 }
 
 .readGroupHeader {

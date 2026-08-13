@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { computeDagLayout, NODE_WIDTH, NODE_HEIGHT } from "./dag-layout";
+import {
+  computeDagLayout,
+  computeDefectOverlay,
+  NODE_WIDTH,
+  NODE_HEIGHT,
+} from "./dag-layout";
 import type { TaskInfo, DependencyInfo } from "../../ipc/commands";
 
 function makeTask(id: string, title = `Task ${id}`): TaskInfo {
@@ -173,5 +178,105 @@ describe("DAG Layout (UT-02)", () => {
     const layout = computeDagLayout(tasks, deps);
 
     expect(layout.edges.length).toBe(1);
+  });
+});
+
+describe("defect overlay (返工闭环)", () => {
+  // 一条 T1 → T2 的正向依赖；投诉永远是反着走的：T2 抱怨 T1。
+  function twoNodeLayout() {
+    return computeDagLayout([makeTask("T1"), makeTask("T2")], [makeDep("T1", "T2")]);
+  }
+
+  function makeDefect(over: Partial<Parameters<typeof computeDefectOverlay>[0][0]> = {}) {
+    return {
+      id: "d1",
+      targetTaskId: "T1",
+      reporterTaskId: "T2",
+      severity: "blocking",
+      status: "open",
+      ...over,
+    };
+  }
+
+  it("draws a reverse edge from the reporter back to the target", () => {
+    const layout = twoNodeLayout();
+    const t1 = layout.nodes.find((n) => n.id === "T1")!;
+    const t2 = layout.nodes.find((n) => n.id === "T2")!;
+    const overlay = computeDefectOverlay([makeDefect()], layout.nodes);
+
+    expect(overlay.edges.length).toBe(1);
+    const e = overlay.edges[0];
+    expect(e.from).toBe("T2");
+    expect(e.to).toBe("T1");
+    // 从上报方左边缘出发，进上游右边缘——与正向边同两个端口面，方向相反。
+    expect(e.path.startsWith(`M ${t2.x} ${t2.y + NODE_HEIGHT / 2}`)).toBe(true);
+    expect(e.path.endsWith(`${t1.x + NODE_WIDTH} ${t1.y + NODE_HEIGHT / 2}`)).toBe(true);
+  });
+
+  it("hangs the badge on the target, not the reporter", () => {
+    const overlay = computeDefectOverlay([makeDefect()], twoNodeLayout().nodes);
+    expect(overlay.markers.map((m) => m.taskId)).toEqual(["T1"]);
+    expect(overlay.markers[0].openCount).toBe(1);
+  });
+
+  it("takes the most severe of several open defects on one target", () => {
+    const overlay = computeDefectOverlay(
+      [
+        makeDefect({ id: "d1", severity: "minor" }),
+        makeDefect({ id: "d2", severity: "blocking" }),
+        makeDefect({ id: "d3", severity: "major" }),
+      ],
+      twoNodeLayout().nodes,
+    );
+    expect(overlay.markers[0].topSeverity).toBe("blocking");
+    expect(overlay.markers[0].openCount).toBe(3);
+  });
+
+  it("counts resolved defects but stops drawing their edges", () => {
+    // 已决的投诉进面板看历史，不该继续在图上占一条线。
+    const overlay = computeDefectOverlay(
+      [makeDefect({ id: "d1", status: "resolved" })],
+      twoNodeLayout().nodes,
+    );
+    expect(overlay.edges.length).toBe(0);
+    expect(overlay.markers[0].totalCount).toBe(1);
+    expect(overlay.markers[0].openCount).toBe(0);
+  });
+
+  it("still badges a human-reported defect, which has no reporter node", () => {
+    const overlay = computeDefectOverlay(
+      [makeDefect({ reporterTaskId: null })],
+      twoNodeLayout().nodes,
+    );
+    expect(overlay.edges.length).toBe(0);
+    expect(overlay.markers[0].openCount).toBe(1);
+  });
+
+  it("ignores defects whose endpoints are not on the graph", () => {
+    // 节点被删掉但 defect 还在（ON DELETE CASCADE 之前的一瞬间，或前端图比
+    // 后端旧一拍）。这时宁可不画，也不能算出 NaN 坐标把整条 path 变成空白。
+    const nodes = twoNodeLayout().nodes;
+    expect(computeDefectOverlay([makeDefect({ targetTaskId: "gone" })], nodes).markers)
+      .toEqual([]);
+    expect(computeDefectOverlay([makeDefect({ reporterTaskId: "gone" })], nodes).edges)
+      .toEqual([]);
+  });
+
+  it("skips self-reports rather than drawing a zero-length loop", () => {
+    const overlay = computeDefectOverlay(
+      [makeDefect({ reporterTaskId: "T1" })],
+      twoNodeLayout().nodes,
+    );
+    expect(overlay.edges.length).toBe(0);
+    expect(overlay.markers[0].openCount).toBe(1);
+  });
+
+  it("never feeds defect topology back into the layout", () => {
+    // "物理无环"是构造性保证：overlay 的输入是坐标，不是拓扑，所以无论投诉
+    // 怎么连，computeDagLayout 的结果都必须逐字节不变。
+    const before = computeDagLayout([makeTask("T1"), makeTask("T2")], [makeDep("T1", "T2")]);
+    computeDefectOverlay([makeDefect()], before.nodes);
+    const after = computeDagLayout([makeTask("T1"), makeTask("T2")], [makeDep("T1", "T2")]);
+    expect(after).toEqual(before);
   });
 });

@@ -1,26 +1,102 @@
+/* FM-09 FR-05.3: DAG 右侧 280px 详情面板，可折叠。
+   之前是底部横带（flex-wrap 的一行），改成纵向栏后各段落自然堆叠。 */
 .panel {
   flex-shrink: 0;
+  width: 280px;
+  display: flex;
+  flex-direction: column;
   background: var(--color-bg-secondary);
-  border-top: 0.5px solid var(--color-separator);
+  border-left: 0.5px solid var(--color-separator);
   overflow: hidden;
+  transition: width var(--duration-normal) var(--ease-out);
 }
 
-.header {
-  display: none;
+/* 折叠态只留一条把手，DAG 拿回全部横向空间。 */
+.panelCollapsed {
+  width: 24px;
 }
 
-.empty {
+.handle {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--color-text-tertiary);
+  font-size: 12px;
+  transition: color var(--duration-fast) var(--ease-out);
+}
+
+.handle:hover {
+  color: var(--color-text-primary);
+  background: var(--color-bg-hover);
+}
+
+.handleLabel {
+  writing-mode: vertical-rl;
+  font-size: 10px;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+
+.panelHeader {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px 6px 12px;
+  border-bottom: 0.5px solid var(--color-separator);
+  flex-shrink: 0;
+}
+
+.panelTitle {
+  flex: 1;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--color-text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.collapseBtn {
+  width: 18px;
+  height: 18px;
+  border-radius: 3px;
+  font-size: 13px;
+  color: var(--color-text-tertiary);
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  background: none;
+  border: none;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all var(--duration-fast) var(--ease-out);
+}
+
+.collapseBtn:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   color: var(--color-text-tertiary);
-  padding: 6px 12px;
+  padding: 16px 12px;
+  text-align: center;
 }
 
 .emptyIcon {
-  width: 16px;
-  height: 16px;
+  width: 32px;
+  height: 32px;
   opacity: 0.3;
 }
 
@@ -29,19 +105,20 @@
 }
 
 .body {
+  flex: 1;
   overflow-y: auto;
-  padding: 8px 12px;
+  padding: 10px 12px;
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px 20px;
-  align-items: flex-start;
+  flex-direction: column;
+  gap: 14px;
+  align-items: stretch;
 }
 
 .section {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  min-width: 140px;
+  min-width: 0;
 }
 
 .sectionTitle {
@@ -87,6 +164,7 @@
 
 .errorBlock {
   margin: 0;
+  max-width: 100%;
   font-family: var(--font-mono);
   font-size: 11px;
   line-height: 1.45;
@@ -95,7 +173,6 @@
   border: 1px solid color-mix(in srgb, var(--color-danger) 35%, transparent);
   border-radius: var(--radius-sm);
   padding: 8px;
-  max-width: 320px;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -110,7 +187,6 @@
   font-size: 11px;
   color: var(--color-text-secondary);
   line-height: 1.4;
-  max-width: 320px;
 }
 
 .statusBadge {
@@ -176,17 +252,28 @@
   font-weight: 500;
 }
 
+.detailValueMono {
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
 .depList {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 3px;
+  align-items: flex-start;
 }
 
 .depItem {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 6px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  padding: 3px 6px;
   background: var(--color-bg-hover);
   border-radius: 3px;
   font-size: 11px;
@@ -240,7 +327,6 @@
   cursor: pointer;
   transition: all var(--duration-fast) var(--ease-out);
   flex-shrink: 0;
-  margin-left: auto;
 }
 
 .closeBtn:hover {

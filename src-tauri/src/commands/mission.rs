@@ -63,6 +63,25 @@ pub struct TaskInfo {
     /// `kind == "merge"` 时非空；UI 在 hover 时展开"合并了哪两个 task"。
     #[serde(default)]
     pub merge_parents_json: Option<String>,
+    /// 返工闭环（迁移 044）：本节点所属返工链的链根 task id。`None` = 原始节点。
+    #[serde(default)]
+    pub original_task_id: Option<String>,
+    /// 返工闭环：第几次尝试，从 1 开始。前端 `> 1` 时画 `#N` 徽章。
+    #[serde(default = "default_task_iteration")]
+    pub iteration: i64,
+    /// 返工闭环：非 `None` 表示本节点已被该 id 的克隆取代，只作审计留存。
+    /// 前端据此置灰并禁止交互。**这不是 status** —— 一个 completed 节点被
+    /// supersede 之后 status 仍是 completed，它确实跑完过，只是不再被采信。
+    #[serde(default)]
+    pub superseded_by: Option<String>,
+    /// 返工闭环：这次返工的理由（注入克隆节点 prompt 的 `[Rework Context]` 段）。
+    #[serde(default)]
+    pub rework_reason: Option<String>,
+}
+
+/// 老 mission 的行没有 `iteration` 概念，一律按第一次尝试算。
+fn default_task_iteration() -> i64 {
+    1
 }
 
 fn default_task_kind() -> String {
@@ -554,6 +573,11 @@ pub async fn plan_mission(
                     last_failed_at: None,
                     kind: pt.kind.as_db_str().to_string(),
                     merge_parents_json: merge_parents_json.clone(),
+                    // planner 产出的都是原始节点：链根即自身（用 None 表达），第 1 次尝试。
+                    original_task_id: None,
+                    iteration: 1,
+                    superseded_by: None,
+                    rework_reason: None,
                 });
             }
 
@@ -639,7 +663,8 @@ pub fn get_mission_detail(
                     assigned_agent_id, created_at, completed_at,
                     role, expected_output, additional_skills, produces_artifacts,
                     consumes_artifacts, file_scope_hints,
-                    last_error, last_failed_at, kind, merge_parents
+                    last_error, last_failed_at, kind, merge_parents,
+                    original_task_id, iteration, superseded_by, rework_reason
              FROM tasks WHERE mission_id = ? ORDER BY created_at ASC",
         )?;
         let tasks: Vec<TaskInfo> = task_stmt
@@ -668,6 +693,10 @@ pub fn get_mission_detail(
                         .flatten()
                         .unwrap_or_else(|| "work".to_string()),
                     merge_parents_json: row.get::<_, Option<String>>(18).ok().flatten(),
+                    original_task_id: row.get::<_, Option<String>>(19).ok().flatten(),
+                    iteration: row.get::<_, Option<i64>>(20).ok().flatten().unwrap_or(1),
+                    superseded_by: row.get::<_, Option<String>>(21).ok().flatten(),
+                    rework_reason: row.get::<_, Option<String>>(22).ok().flatten(),
                 })
             })?
             .filter_map(|r| r.ok())
@@ -780,16 +809,29 @@ pub fn set_task_dependencies(
     let db = app.state::<crate::db::Database>();
 
     db.with_conn(|conn| {
-        conn.execute(
+        let tx = conn.unchecked_transaction()?;
+
+        tx.execute(
             "DELETE FROM task_dependencies WHERE task_id = ?",
             [&request.task_id],
         )?;
         for dep_id in &request.depends_on {
-            conn.execute(
+            tx.execute(
                 "INSERT INTO task_dependencies (task_id, depends_on) VALUES (?, ?)",
                 rusqlite::params![&request.task_id, dep_id],
             )?;
         }
+
+        // 环检测：在事务内先写后校验，失败回滚。无环检测让用户能通过 UI
+        // 静默产生死锁——过去确实发生过，任务永远卡在 pending。
+        let mission_id: String = tx.query_row(
+            "SELECT mission_id FROM tasks WHERE id = ?1",
+            [&request.task_id],
+            |row| row.get(0),
+        )?;
+        queries::assert_acyclic(&tx, &mission_id)?;
+
+        tx.commit()?;
         Ok(())
     })
     .map_err(|e| e.to_string())
@@ -846,6 +888,11 @@ pub fn add_task(app: tauri::AppHandle, request: AddTaskRequest) -> Result<TaskIn
             last_failed_at: None,
             kind: "work".to_string(),
             merge_parents_json: None,
+            // 手工新增的节点同样是原始节点。
+            original_task_id: None,
+            iteration: 1,
+            superseded_by: None,
+            rework_reason: None,
         })
     })
     .map_err(|e| e.to_string())
@@ -1262,6 +1309,13 @@ pub fn export_mission_template(
                         // 重导入时由新 planner 重新决定是否注入）。
                         kind: "work".to_string(),
                         merge_parents_json: None,
+                        // 同理，返工痕迹是运行时状态：模板导入后是一张全新的图，
+                        // 带着上一轮的 iteration/superseded_by 只会让新 mission
+                        // 一出生就有"已废弃"的节点。
+                        original_task_id: None,
+                        iteration: 1,
+                        superseded_by: None,
+                        rework_reason: None,
                     })
                 })?
                 .filter_map(|r| r.ok())

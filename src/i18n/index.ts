@@ -17,6 +17,7 @@
  *    - approval: Approval queue (FM-14)
  *    - insights: Insights view (FM-13 lite)
  *    - preflight: Preflight 多轮对话 + 合同编辑
+ *    - review: Code Review view（FM-05 diff 审查 + FM-09 FR-08 过滤/批量操作）
  *    - errors: 后端 error code → 前端文本 mapping
  *
  *    避免 nesting 超过 3 层；超过 3 层一般是 namespace 切错了。
@@ -73,6 +74,7 @@ export const NAMESPACES = [
   "insights",
   "preflight",
   "errors",
+  "review",
 ] as const;
 
 export type Namespace = (typeof NAMESPACES)[number];

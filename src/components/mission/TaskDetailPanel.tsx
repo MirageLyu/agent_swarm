@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TaskInfo, DependencyInfo } from "../../ipc/commands";
 import styles from "./TaskDetailPanel.module.css";
@@ -8,6 +9,16 @@ interface TaskDetailPanelProps {
   dependencies: DependencyInfo[];
   onClose: () => void;
   onFocusTask?: (taskId: string) => void;
+  /**
+   * FR-05.3: 该任务累计花费（USD）。tasks 表没有 cost 列，由上层从
+   * agents.cost_usd 按 task_id 汇总后传入。0 表示还没产生费用。
+   */
+  costUsd?: number;
+  /**
+   * FR-05.3: Agent 名（agents.name）。TaskInfo 上只有裸 UUID，
+   * 拿不到名字时退回 id 前 8 位。
+   */
+  agentName?: string;
 }
 
 export function TaskDetailPanel({
@@ -16,11 +27,50 @@ export function TaskDetailPanel({
   dependencies,
   onClose,
   onFocusTask,
+  costUsd = 0,
+  agentName,
 }: TaskDetailPanelProps) {
   const { t } = useTranslation("mission");
+  const { t: tc } = useTranslation("common");
+  // FR-05.3: 面板可折叠。DAG 本身横向就吃空间，折叠后只留一条 24px 的把手。
+  const [collapsed, setCollapsed] = useState(false);
+
+  if (collapsed) {
+    return (
+      <div className={`${styles.panel} ${styles.panelCollapsed}`}>
+        <button
+          className={styles.handle}
+          type="button"
+          onClick={() => setCollapsed(false)}
+          title={tc("expand")}
+          aria-expanded={false}
+        >
+          <span aria-hidden="true">‹</span>
+          <span className={styles.handleLabel}>{t("taskDetail.title")}</span>
+        </button>
+      </div>
+    );
+  }
+
+  const collapseBtn = (
+    <button
+      className={styles.collapseBtn}
+      type="button"
+      onClick={() => setCollapsed(true)}
+      title={tc("collapse")}
+      aria-expanded={true}
+    >
+      ›
+    </button>
+  );
+
   if (!task) {
     return (
       <div className={styles.panel}>
+        <div className={styles.panelHeader}>
+          <span className={styles.panelTitle}>{t("taskDetail.title")}</span>
+          {collapseBtn}
+        </div>
         <div className={styles.empty}>
           <svg className={styles.emptyIcon} viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
             <rect x="4" y="4" width="24" height="24" rx="4" />
@@ -45,6 +95,13 @@ export function TaskDetailPanel({
 
   return (
     <div className={styles.panel}>
+      <div className={styles.panelHeader}>
+        <span className={styles.panelTitle}>{t("taskDetail.title")}</span>
+        <button className={styles.closeBtn} onClick={onClose} type="button" title={tc("close")}>
+          ×
+        </button>
+        {collapseBtn}
+      </div>
       <div className={styles.body}>
         <div className={styles.section}>
           <div className={styles.nameRow}>
@@ -96,10 +153,19 @@ export function TaskDetailPanel({
             <span className={styles.detailLabel}>{t("taskDetail.complexity")}</span>
             <span className={styles.detailValue}>{task.complexity}</span>
           </div>
+          <div className={styles.detailRow}>
+            <span className={styles.detailLabel}>{t("taskDetail.cost")}</span>
+            <span className={styles.detailValue}>${costUsd.toFixed(4)}</span>
+          </div>
           {task.assigned_agent_id && (
             <div className={styles.detailRow}>
               <span className={styles.detailLabel}>{t("taskDetail.agent")}</span>
-              <span className={styles.detailValue}>{task.assigned_agent_id}</span>
+              <span
+                className={`${styles.detailValue} ${styles.detailValueMono}`}
+                title={task.assigned_agent_id}
+              >
+                {agentName ?? task.assigned_agent_id.substring(0, 8)}
+              </span>
             </div>
           )}
         </div>
@@ -141,8 +207,6 @@ export function TaskDetailPanel({
             </div>
           </div>
         )}
-
-        <button className={styles.closeBtn} onClick={onClose} type="button">×</button>
       </div>
     </div>
   );

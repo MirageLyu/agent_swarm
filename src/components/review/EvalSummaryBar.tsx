@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import type { EvaluationResult } from "../../ipc";
 import { FileScore } from "./FileScore";
 import styles from "./EvalSummaryBar.module.css";
@@ -10,13 +11,15 @@ interface EvalSummaryBarProps {
 }
 
 export function EvalSummaryBar({ result, evaluating, onTrigger, canTrigger }: EvalSummaryBarProps) {
+  const { t } = useTranslation("review");
+
   if (evaluating) {
     return (
       <div className={styles.bar}>
         <div className={styles.left}>
-          <span className={styles.label}>Evaluator</span>
+          <span className={styles.label}>{t("eval.label")}</span>
           <span className={styles.spinner} />
-          <span className={styles.evaluatingText}>Evaluating…</span>
+          <span className={styles.evaluatingText}>{t("eval.evaluating")}</span>
         </div>
       </div>
     );
@@ -26,12 +29,12 @@ export function EvalSummaryBar({ result, evaluating, onTrigger, canTrigger }: Ev
     return (
       <div className={styles.bar}>
         <div className={styles.left}>
-          <span className={styles.label}>Evaluator</span>
-          <span className={styles.noResult}>No evaluation yet</span>
+          <span className={styles.label}>{t("eval.label")}</span>
+          <span className={styles.noResult}>{t("eval.noResult")}</span>
         </div>
         <div className={styles.right}>
           <button className={styles.triggerBtn} onClick={onTrigger}>
-            Run Evaluation
+            {t("eval.runEval")}
           </button>
         </div>
       </div>
@@ -43,19 +46,18 @@ export function EvalSummaryBar({ result, evaluating, onTrigger, canTrigger }: Ev
   return (
     <div className={styles.bar}>
       <div className={styles.left}>
-        <span className={styles.label}>Evaluator</span>
+        <span className={styles.label}>{t("eval.label")}</span>
         <FileScore score={result.overall_score} />
       </div>
       <div className={styles.right}>
         <span className={styles.stat}>
-          <span className={styles.count}>{result.annotation_count}</span>
-          {result.annotation_count === 1 ? " issue" : " issues"}
+          {t("eval.issue", { count: result.annotation_count })}
         </span>
         {result.auto_fixed_count > 0 && (
           <>
             <span className={styles.sep}>·</span>
             <span className={styles.fixed}>
-              {result.auto_fixed_count} auto-fixed
+              {t("eval.autoFixed", { count: result.auto_fixed_count })}
             </span>
           </>
         )}
@@ -63,7 +65,7 @@ export function EvalSummaryBar({ result, evaluating, onTrigger, canTrigger }: Ev
           <>
             <span className={styles.sep}>·</span>
             <span className={styles.review}>
-              {result.needs_review_count} needs review
+              {t("eval.needsReview", { count: result.needs_review_count })}
             </span>
           </>
         )}

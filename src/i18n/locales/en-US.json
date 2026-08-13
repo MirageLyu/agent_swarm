@@ -79,7 +79,18 @@
     "paletteCmd": {
       "newMission": "New Mission",
       "switchTo": "Switch to {{view}}",
-      "toggleTheme": "Toggle Theme"
+      "toggleTheme": "Toggle Theme",
+      "sendBreadcrumb": "Send Breadcrumb",
+      "breadcrumbPlaceholder": "Type a note to broadcast to all running agents…",
+      "breadcrumbHint": "Press ⏎ to broadcast to every running agent in “{{mission}}”. Esc to go back."
+    },
+    "metrics": {
+      "agents": "Agents:"
+    },
+    "sidebarAgents": {
+      "label": "Agents",
+      "empty": "No agents",
+      "idle": "idle"
     }
   },
   "settings": {
@@ -168,7 +179,31 @@
     "explicitMergeNodeOff": "Implicit theirs-wins merge (default)",
     "mergeVerifyCommandLabel": "Merge verify command (global default)",
     "mergeVerifyCommandPlaceholder": "e.g. cargo check, npm run build, pnpm test",
-    "mergeVerifyCommandHint": "Shell command the merge agent MUST run successfully (exit code 0) before it can mark the merge task complete. Enforced via a CommandPasses guardrail with a 300s timeout. Leave empty to skip the hard gate — the merge agent will still self-verify via shell_exec, but no automated check enforces it. Disabled until 'explicit merge node' is enabled."
+    "mergeVerifyCommandHint": "Shell command the merge agent MUST run successfully (exit code 0) before it can mark the merge task complete. Enforced via a CommandPasses guardrail with a 300s timeout. Leave empty to skip the hard gate — the merge agent will still self-verify via shell_exec, but no automated check enforces it. Disabled until 'explicit merge node' is enabled.",
+    "reworkHeader": "Rework loop & shared exploration",
+    "reworkIntro": "When a downstream task finds its upstream output defective, the rework loop re-runs the upstream task and everything already built on top of it. The shared exploration cache stops parallel agents from re-discovering the same facts about your codebase.",
+    "reworkEnabledLabel": "Rework loop",
+    "reworkEnabledOn": "Enabled",
+    "reworkEnabledOff": "Disabled",
+    "reworkEnabledHint": "Off: agents that hit a bad upstream output can only work around it locally. On: the defective task is cloned into a new node with the complaint as its brief, its already-run descendants are cloned too, and the old nodes are greyed out for audit. The graph stays acyclic — nothing is re-run in place.",
+    "maxWavesLabel": "Rework waves per mission",
+    "maxWavesHint": "Circuit breaker. Each expansion burns one wave; at zero remaining, further defect reports are recorded but never expanded. 0 disables automatic expansion entirely.",
+    "maxIterationsLabel": "Iterations per task",
+    "maxIterationsHint": "Inner circuit breaker. A single task will not be cloned more than this many times, even with waves left — this is what stops one hopeless node from eating the whole budget.",
+    "autoEvaluatorLabel": "Evaluator opens defects",
+    "autoEvaluatorOn": "Automatic",
+    "autoEvaluatorOff": "Manual only",
+    "autoEvaluatorHint": "When the evaluator scores a task below its quality threshold, file a defect automatically. Turn off if you would rather review low scores yourself and click Request rework by hand — the score is still recorded either way.",
+    "explorationCacheLabel": "Shared exploration cache",
+    "explorationCacheOn": "Enabled",
+    "explorationCacheOff": "Disabled",
+    "explorationCacheHint": "Agents in the same mission share read-only lookups (file listings, searches, reads) and failed-command postmortems. Writes are never cached, and any file an agent has modified is read fresh for that agent — a stale read is worse than a repeated one.",
+    "cacheStatsLabel": "Cache contents (selected mission)",
+    "cacheStatsNoMission": "Select a mission to see its cache. Entries are per-mission and are removed with the mission.",
+    "cacheStatsBody": "{{total}} entries — {{memos}} tool results, {{pitfalls}} pitfalls, {{facts}} environment facts. {{hits}} hits so far, about {{kb}} KB of repeated output avoided.",
+    "clearCache": "Clear cache",
+    "clearingCache": "Clearing…",
+    "clearCacheHint": "Escape hatch for when a cached lookup has gone stale. Agents will re-discover everything from scratch on their next run."
   },
   "mission": {
     "title": "Missions",
@@ -346,7 +381,8 @@
       "showReferenceEdges": "Show reference edges ({{count}})",
       "hideReferenceEdges": "Hide reference edges ({{count}})",
       "referenceEdgesHint": "Reference edges carry document-style artifacts (design docs, API specs, reports). Hidden by default to reduce visual clutter; toggle on to see the full artifact provenance.",
-      "referenceFanOutTooltip": "This node feeds {{count}} reference artifact(s) downstream (hidden). Toggle \"Show reference edges\" to expand."
+      "referenceFanOutTooltip": "This node feeds {{count}} reference artifact(s) downstream (hidden). Toggle \"Show reference edges\" to expand.",
+      "defectEdgeTooltip": "Defect report ({{severity}}) — the downstream node reported that this upstream node's output is wrong."
     },
     "taskNode": {
       "edit": "Edit",
@@ -359,7 +395,14 @@
       "status": "Status:",
       "lastError": "Last error:",
       "mergeNodeBadge": "Merge node (auto-inserted by planner to reconcile two parents)",
-      "mergeParents": "Merges:"
+      "mergeParents": "Merges:",
+      "costTooltip": "Cost so far: ${{cost}}",
+      "iterationTooltip": "Rework attempt #{{n}}. This node was cloned from an earlier attempt whose output was reported as defective.",
+      "defectTooltip": "{{count}} open defect report(s) target this node. It will be re-run once the scheduler expands the next rework wave.",
+      "requestRework": "Request Rework…",
+      "requestReworkHint": "Re-run this task with your feedback, then re-run every downstream task that already ran on top of it. Consumes one rework wave.",
+      "supersededBy": "Superseded by {{id}} — kept for audit only; this version is no longer authoritative.",
+      "reworkReason": "Rework reason:"
     },
     "plannerStream": {
       "thinking": "Thinking…",
@@ -385,7 +428,14 @@
         "ready": "ready",
         "failed": "failed",
         "cancelled": "cancelled"
-      }
+      },
+      "costLabel": "Mission cost vs budget",
+      "costTooltip": "Spent ${{cost}} of the ${{budget}} budget",
+      "reworkLabel": "Rework {{used}}/{{max}}",
+      "reworkTooltip": "{{used}} of {{max}} rework waves used. Each wave re-runs one task and everything downstream that already ran.",
+      "reworkExhaustedTooltip": "Rework budget exhausted — no further automatic rework will be attempted. The mission will finish with whatever it has.",
+      "openDefects_one": "· {{count}} open",
+      "openDefects_other": "· {{count}} open"
     },
     "taskDetail": {
       "emptyHint": "Click a node to see details",
@@ -402,7 +452,9 @@
         "ready": "Ready",
         "failed": "Failed",
         "cancelled": "Cancelled"
-      }
+      },
+      "title": "Task Details",
+      "cost": "Cost"
     },
     "taskDialog": {
       "editTitle": "Edit Task",
@@ -442,6 +494,57 @@
       "argsPrefix": "args",
       "expand": "Expand",
       "collapse": "Collapse"
+    },
+    "rework": {
+      "title": "Request Rework",
+      "description": "Re-run \"{{title}}\" with your feedback as its brief.",
+      "cascadeNote": "This is not an in-place retry. The task is cloned into a new node, and every downstream task that already ran is cloned too. The old nodes stay on the graph, greyed out, as an audit trail. To just restart an agent in place, use \"Kill + Restart\" on its pane instead.",
+      "reasonLabel": "What is wrong",
+      "reasonPlaceholder": "factorial(0) returns 0, but 0! is defined as 1. The n < 2 branch is missing.",
+      "reasonHint": "This text is handed to the agent verbatim as its rework brief. \"It doesn't work\" gives it nothing to act on.",
+      "reasonRequired": "Describe what is wrong before submitting.",
+      "evidenceLabel": "Evidence (optional)",
+      "evidencePlaceholder": "Repro steps, error output, or file:line references.",
+      "severityLabel": "Severity",
+      "severity": {
+        "blocking": "Blocking",
+        "major": "Major",
+        "minor": "Minor"
+      },
+      "minorNote": "Minor defects are recorded but never trigger a rework wave. Pick Major or Blocking if you want this task re-run.",
+      "budgetNote": "This will use rework wave {{next}} of {{max}}.",
+      "budgetExhausted": "All {{max}} rework waves are already used. This report will be recorded but rejected without expanding.",
+      "submit": "Request Rework",
+      "submitting": "Submitting…",
+      "targetLabel": "Rework which task?",
+      "targetSelf": "{{title}} (this task)",
+      "targetHint": "The task whose output is wrong — not necessarily the one you were looking at. If this task only produced bad code because an upstream task handed it something broken, aim at the upstream: reworking this one would reproduce the same result."
+    },
+    "defectPanel": {
+      "title": "Defect Reports",
+      "counts": "{{open}} open / {{total}} total",
+      "showAll": "Show resolved",
+      "hideResolved": "Hide resolved",
+      "allResolved": "No open defect reports.",
+      "source": {
+        "downstream_agent": "downstream agent",
+        "evaluator": "evaluator",
+        "human": "you",
+        "merge_conflict": "merge conflict",
+        "verify_failure": "verify failure"
+      },
+      "reportedBy": "reported by {{name}}",
+      "status": {
+        "open": "open",
+        "accepted": "accepted",
+        "rejected": "rejected",
+        "resolved": "resolved"
+      },
+      "rejectedBecause": "Rejected: {{reason}}",
+      "showEvidence": "Show evidence",
+      "hideEvidence": "Hide evidence",
+      "dismiss": "Dismiss",
+      "dismissHint": "Reject this report as a false alarm. Does not consume a rework wave and does not change the graph."
     }
   },
   "workspace": {
@@ -484,7 +587,9 @@
     },
     "terminal": {
       "waitingForOutput": "Waiting for output…",
-      "noEventsYet": "No events yet"
+      "noEventsYet": "No events yet",
+      "collapse": "Collapse",
+      "showInput": "Show input"
     },
     "noteBar": {
       "broadcastPlaceholder": "Broadcast a note to all running agents… (⌘↵)",
@@ -508,7 +613,10 @@
       "confirmKill": "Confirm Kill",
       "noteDialogTitle": "Send Note to {{name}}",
       "notePlaceholder": "Type a breadcrumb note…",
-      "send": "Send"
+      "send": "Send",
+      "rework": "Rework with feedback…",
+      "reworkHint": "Report a defect in this task's output. The task is cloned into a new node and every downstream task that already ran is cloned too. Consumes one rework wave.",
+      "killRestartHint": "Kill this agent and re-run the same task from scratch, in place. Does not consume a rework wave and does not touch downstream tasks."
     },
     "intervention": {
       "notes": "Notes",
@@ -800,5 +908,90 @@
     "disk_full": "Disk full or quota exceeded.",
     "unknown": "An unexpected error occurred.",
     "fallback": "{{code}}"
+  },
+  "review": {
+    "header": {
+      "title": "Code Review",
+      "noMissions": "No running or completed missions to review"
+    },
+    "filter": {
+      "all": "All",
+      "needsReview": "Needs Review",
+      "approved": "Approved",
+      "summary": "{{files}} files changed · {{approved}} approved · {{needsReview}} needs review",
+      "approveAll": "Approve All",
+      "mergeAll": "Merge All",
+      "mergeAllNotice": "Merge All is not yet available — stay tuned for Phase 2"
+    },
+    "tree": {
+      "heading": "Changed Files ({{count}})",
+      "noChanges": "No changes",
+      "agentGroup": "{{name}}"
+    },
+    "diff": {
+      "loading": "Loading diff...",
+      "noAgents": "No agents for this mission"
+    },
+    "action": {
+      "approve": "Approve",
+      "reject": "Reject",
+      "requestRevision": "Request Revision",
+      "status": {
+        "approved": "Approved",
+        "rejected": "Rejected",
+        "revision_requested": "Revision Requested"
+      },
+      "revisionDialog": {
+        "title": "Request Revision",
+        "placeholder": "Describe what changes are needed...",
+        "cancel": "Cancel",
+        "submit": "Submit"
+      },
+      "statusLabel": "Status: {{status}}"
+    },
+    "eval": {
+      "label": "Evaluator",
+      "evaluating": "Evaluating…",
+      "noResult": "No evaluation yet",
+      "runEval": "Run Evaluation",
+      "issue_one": "{{count}} issue",
+      "issue_other": "{{count}} issues",
+      "autoFixed": "{{count}} auto-fixed",
+      "needsReview": "{{count}} needs review",
+      "scoreTitle": "Evaluator score: {{score}}/10"
+    },
+    "agentTab": {
+      "statusLabel": {
+        "approved": "Approved",
+        "rejected": "Rejected",
+        "revision_requested": "Revision"
+      }
+    },
+    "annotation": {
+      "type": {
+        "bug": "Bug",
+        "style": "Style",
+        "performance": "Perf",
+        "security": "Security",
+        "suggestion": "Suggestion"
+      },
+      "status": {
+        "open": "Needs Review",
+        "auto_fixed": "Auto-fixed",
+        "revision_requested": "Requested",
+        "dismissed": "Dismissed"
+      },
+      "viewOriginal": "View Original",
+      "hideOriginal": "Hide Original",
+      "requestRevision": "Request Revision",
+      "dismiss": "Dismiss",
+      "rework": "Request rework",
+      "reworkHint": "Re-run the task that produced this code, with this finding as its brief. Unlike Request revision, this actually re-runs work: the task is cloned into a new node and everything already built on top of it is cloned too. Costs one rework wave.",
+      "reworkFiled": "Rework requested. It will be expanded on the next scheduler tick."
+    },
+    "viewer": {
+      "selectFile": "Select a file to view diff",
+      "binaryFile": "Binary file — cannot display diff"
+    }
   }
 }

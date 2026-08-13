@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import type { MissionAgentInfo, ReviewAction } from "../../ipc";
 import styles from "./AgentReviewTabs.module.css";
 
@@ -15,9 +16,9 @@ interface AgentReviewTabsProps {
 }
 
 const statusLabel: Record<string, string> = {
-  approved: "Approved",
-  rejected: "Rejected",
-  revision_requested: "Revision",
+  approved: "agentTab.statusLabel.approved",
+  rejected: "agentTab.statusLabel.rejected",
+  revision_requested: "agentTab.statusLabel.revision_requested",
 };
 
 function scoreColorClass(score: number): string {
@@ -33,6 +34,7 @@ export function AgentReviewTabs({
   evalBadges,
   onSelect,
 }: AgentReviewTabsProps) {
+  const { t } = useTranslation("review");
   if (agents.length === 0) return null;
 
   return (
@@ -54,19 +56,19 @@ export function AgentReviewTabs({
             <span className={`${styles.statusDot} ${styles[statusClass]}`} />
             <span>{agent.name}</span>
             {badge?.evaluating && (
-              <span className={styles.evalSpinner} title="Evaluating…" />
+              <span className={styles.evalSpinner} title={t("eval.evaluating")} />
             )}
             {badge?.score != null && !badge.evaluating && (
               <span
                 className={`${styles.evalScore} ${scoreColorClass(badge.score)}`}
-                title={`Evaluator score: ${badge.score}/10`}
+                title={t("eval.scoreTitle", { score: badge.score })}
               >
                 {Math.round(badge.score * 10) / 10}
               </span>
             )}
             {reviewStatus && (
               <span className={`${styles.reviewBadge} ${styles[reviewStatus]}`}>
-                {statusLabel[reviewStatus]}
+                {t(statusLabel[reviewStatus] ?? reviewStatus, { defaultValue: reviewStatus })}
               </span>
             )}
           </button>

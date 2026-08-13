@@ -185,6 +185,50 @@ pub fn stop_agent(app: tauri::AppHandle, agent_id: String) -> Result<(), String>
     Ok(())
 }
 
+/// FM-09 FR-04.2: Kill + Restart —— 取消当前 agent 并把它那条 task 打回待调度。
+///
+/// 不在这里直接拉起新 agent：mission 的 scheduler 循环每个 tick 都会扫 ready 任务，
+/// 由它按并发配额重新 dispatch，才能保持"谁能跑、跑几个"的唯一决策点。
+/// 若 mission 的 scheduler 已经停了（mission 处于终态），任务会停在 ready 上，
+/// 等用户重启 mission —— 这比这里偷偷起一个游离于调度器之外的 agent 更可预期。
+///
+/// 顺序上先 cancel 再 reset：反过来的话被取消的 agent 收尾时会调 `fail_task`，
+/// 把刚重置好的 task 又写回 failed。
+#[tauri::command]
+pub fn restart_agent(app: tauri::AppHandle, agent_id: String) -> Result<Option<String>, String> {
+    let registry = app.state::<AgentRegistry>();
+    registry.cancel(&agent_id);
+
+    let db = app.state::<Database>();
+    let task_id = db
+        .with_conn(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            // agent 标成 cancelled，避免它继续占用 count_running_agents_for_mission 的槽位。
+            tx.execute(
+                "UPDATE agents SET status = 'cancelled', updated_at = datetime('now')
+                 WHERE id = ?1 AND status IN ('idle', 'running')",
+                rusqlite::params![agent_id],
+            )?;
+            let tid = queries::reset_task_for_agent(&tx, &agent_id)?;
+            tx.commit()?;
+            Ok(tid)
+        })
+        .map_err(|e| e.to_string())?;
+
+    if let Some(tid) = &task_id {
+        let _ = app.emit(
+            "task-status-changed",
+            crate::agent::scheduler::TaskStatusChangedPayload {
+                task_id: tid.clone(),
+                from: "running".to_string(),
+                to: "ready".to_string(),
+            },
+        );
+    }
+
+    Ok(task_id)
+}
+
 #[tauri::command]
 pub fn get_agent_events(
     app: tauri::AppHandle,

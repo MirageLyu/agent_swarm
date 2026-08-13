@@ -21,9 +21,13 @@ import { PlanMissionDialog } from "../components/mission/PlanMissionDialog";
 import { PlannerStreamPanel } from "../components/mission/PlannerStreamPanel";
 import { PlannerLoopPanel } from "../components/mission/PlannerLoopPanel";
 import { DeliveryWorkspace } from "../components/mission/DeliveryWorkspace";
+import { DefectPanel } from "../components/mission/DefectPanel";
+import { ReworkRequestDialog } from "../components/mission/ReworkRequestDialog";
 import { onMissionDelivered } from "../ipc/events";
 import { Button } from "../components/ui";
 import { useRetryableFlow } from "../hooks/useRetryableFlow";
+import { useTaskCosts } from "../hooks/useTaskCosts";
+import { useMissionRework } from "../hooks/useMissionRework";
 import styles from "./MissionsView.module.css";
 
 export function MissionsView() {
@@ -568,6 +572,42 @@ export function MissionsView() {
     ? (tasks.find((t) => t.id === dagSelectedTaskId) ?? null)
     : null;
 
+  // FR-05.3 / FR-05.7: 每个 task 的费用由 agents.cost_usd 在前端 join 得到。
+  const { costByTaskId, agentNameByTaskId, totalCost } = useTaskCosts(selectedMissionId);
+
+  // 返工闭环：展开一波会同时新建 N 个节点、重连 M 条边、置灰 K 个旧节点。
+  // 与其在前端复刻一遍 cascade 算法做增量更新，不如整图重取——后端事务里那张
+  // 图才是唯一真相，重取是唯一能保证一致的做法。
+  const refreshDetail = useCallback(async () => {
+    if (!selectedMissionId) return;
+    try {
+      const detail = await commands.getMissionDetail(selectedMissionId);
+      setDetail(detail.tasks, detail.dependencies);
+    } catch (e) {
+      console.warn("[MissionsView] failed to refresh mission detail after rework", e);
+    }
+  }, [selectedMissionId, setDetail]);
+
+  const {
+    defects,
+    summary: reworkSummary,
+    reload: reloadRework,
+    dismiss: dismissDefect,
+  } = useMissionRework(selectedMissionId, { onGraphChanged: refreshDetail });
+
+  const [reworkTask, setReworkTask] = useState<TaskInfo | null>(null);
+
+  const handleDismissDefect = useCallback(
+    async (defectId: string) => {
+      try {
+        await dismissDefect(defectId);
+      } catch (e) {
+        setError(formatBackendError(e));
+      }
+    },
+    [dismissDefect, setError],
+  );
+
   const handleFollowupCreated = useCallback(
     async (childMissionId: string, repoPath: string) => {
       try {
@@ -668,6 +708,19 @@ export function MissionsView() {
                   onAddTask={() => setAddDialogOpen(true)}
                   focusNodeId={focusNodeId}
                   onFocusHandled={() => setFocusNodeId(null)}
+                  costByTaskId={costByTaskId}
+                  agentNameByTaskId={agentNameByTaskId}
+                  totalCost={totalCost}
+                  defects={defects}
+                  onRequestRework={reworkSummary?.enabled ? setReworkTask : undefined}
+                  reworkWavesUsed={reworkSummary?.wavesUsed}
+                  reworkMaxWaves={reworkSummary?.maxWaves}
+                />
+                <DefectPanel
+                  defects={defects}
+                  tasks={tasks}
+                  onFocusTask={handleFocusTask}
+                  onDismiss={handleDismissDefect}
                 />
               </>
             )}
@@ -680,6 +733,8 @@ export function MissionsView() {
               dependencies={dependencies}
               onClose={() => setDagSelectedTaskId(null)}
               onFocusTask={handleFocusTask}
+              costUsd={selectedTask ? (costByTaskId[selectedTask.id] ?? 0) : 0}
+              agentName={selectedTask ? agentNameByTaskId[selectedTask.id] : undefined}
             />
           )}
         </div>
@@ -751,6 +806,18 @@ export function MissionsView() {
           setRestartTargetId(null);
         }}
         onConfirm={handleRestartConfirm}
+      />
+
+      <ReworkRequestDialog
+        open={reworkTask !== null}
+        task={reworkTask}
+        wavesUsed={reworkSummary?.wavesUsed}
+        maxWaves={reworkSummary?.maxWaves}
+        onClose={() => setReworkTask(null)}
+        // 提交只是插了一行 open defect，展开发生在下一个 scheduler tick。
+        // 这里只刷 defect 列表——图还没变，重取整图纯属浪费；真正的图变化
+        // 由 `rework-wave-spawned` 事件带来。
+        onSubmitted={() => reloadRework()}
       />
     </div>
   );

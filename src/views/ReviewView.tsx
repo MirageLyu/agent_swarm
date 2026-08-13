@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { commands, onEvaluationComplete } from "../ipc";
 import type {
   MissionInfo,
@@ -8,12 +9,15 @@ import type {
   EvaluationResult,
   AnnotationInfo,
 } from "../ipc";
+import type { TaskInfo, DependencyInfo } from "../ipc/commands";
 import { AgentReviewTabs } from "../components/review/AgentReviewTabs";
 import { DiffFileTree } from "../components/review/DiffFileTree";
 import { DiffViewer } from "../components/review/DiffViewer";
 import { ReviewActionBar } from "../components/review/ReviewActionBar";
 import { ReviewFilterBar, type ReviewFilter } from "../components/review/ReviewFilterBar";
 import { EvalSummaryBar } from "../components/review/EvalSummaryBar";
+import { ReworkRequestDialog, type ReworkTargetRef } from "../components/mission/ReworkRequestDialog";
+import { Toast } from "../components/ui";
 import styles from "./ReviewView.module.css";
 
 interface EvalBadge {
@@ -35,6 +39,7 @@ function usePrefersDark(): boolean {
 }
 
 export function ReviewView() {
+  const { t } = useTranslation("review");
   const prefersDark = usePrefersDark();
 
   const [missions, setMissions] = useState<MissionInfo[]>([]);
@@ -47,6 +52,8 @@ export function ReviewView() {
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
+  // FR-08.4: Merge All 在 Phase 1 只给 toast 提示，真正的批量合并留到 Phase 2。
+  const [toast, setToast] = useState<string | null>(null);
 
   // FM-11: Evaluator state
   const [evalResult, setEvalResult] = useState<EvaluationResult | null>(null);
@@ -54,6 +61,13 @@ export function ReviewView() {
   const [fileScores, setFileScores] = useState<Record<string, number>>({});
   const [evalBadges, setEvalBadges] = useState<Record<string, EvalBadge>>({});
   const [evaluatingCurrent, setEvaluatingCurrent] = useState(false);
+
+  // 返工闭环：把 evaluator 的一条标注变成一次返工请求需要 mission 的任务图——
+  // 光有标注不够，还得知道被评审节点的祖先是谁，因为"B 的 diff 里的问题"
+  // 常常根子在 A 上。图只在切 mission 时拉一次，标注渲染路径上不发 IPC。
+  const [missionTasks, setMissionTasks] = useState<TaskInfo[]>([]);
+  const [missionDeps, setMissionDeps] = useState<DependencyInfo[]>([]);
+  const [reworkSeed, setReworkSeed] = useState<AnnotationInfo | null>(null);
 
   const selectedAgentIdRef = useRef(selectedAgentId);
   selectedAgentIdRef.current = selectedAgentId;
@@ -105,6 +119,32 @@ export function ReviewView() {
       }
       setEvalBadges(badges);
     });
+  }, [selectedMissionId]);
+
+  // 返工目标候选：被评审节点 + 它的全部祖先。切 mission 时拉一次。
+  useEffect(() => {
+    if (!selectedMissionId) {
+      setMissionTasks([]);
+      setMissionDeps([]);
+      return;
+    }
+    let cancelled = false;
+    commands
+      .getMissionDetail(selectedMissionId)
+      .then((d) => {
+        if (cancelled) return;
+        setMissionTasks(d.tasks);
+        setMissionDeps(d.dependencies);
+      })
+      .catch(() => {
+        // 拿不到图就退化成"没有返工入口"，而不是弹一个点了会报错的按钮。
+        if (cancelled) return;
+        setMissionTasks([]);
+        setMissionDeps([]);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [selectedMissionId]);
 
   // Listen for evaluation-complete events (all agents, not just selected)
@@ -252,8 +292,10 @@ export function ReviewView() {
   }, [selectedMissionId, agents, reviewStatuses]);
 
   const handleMergeAll = useCallback(() => {
-    alert("Merge All is not yet implemented.");
-  }, []);
+    setToast(t("filter.mergeAllNotice"));
+  }, [t]);
+
+  const handleDismissToast = useCallback(() => setToast(null), []);
 
   const handleAnnotationStatusChange = useCallback(
     (id: string, newStatus: string) => {
@@ -284,11 +326,61 @@ export function ReviewView() {
   const canTriggerEval =
     selectedAgent?.status === "completed" && !evalResult && !evaluatingCurrent;
 
+  /**
+   * 被评审节点 + 它的祖先闭包，去掉后端必然拒绝的两类：已被 supersede 的
+   * 旧版本，和还没跑过的 `pending`。
+   *
+   * 只给祖先、不给全 mission：投诉一个与本次 diff 毫无因果关系的节点没有意义，
+   * 而一个 30 节点的 mission 全塞进下拉框会让人随手选错。
+   */
+  const reworkCandidates = useMemo<ReworkTargetRef[]>(() => {
+    const selfId = selectedAgent?.task_id;
+    if (!selfId) return [];
+    const parents = new Map<string, string[]>();
+    for (const d of missionDeps) {
+      const list = parents.get(d.task_id);
+      if (list) list.push(d.depends_on);
+      else parents.set(d.task_id, [d.depends_on]);
+    }
+    // BFS 上溯。visited 兼作防环护栏——图理论上无环，但前端拿到的是快照，
+    // 不值得为一次下拉框渲染赌上一个死循环。
+    const closure: string[] = [];
+    const visited = new Set<string>([selfId]);
+    const queue = [selfId];
+    while (queue.length > 0) {
+      const id = queue.shift()!;
+      closure.push(id);
+      for (const p of parents.get(id) ?? []) {
+        if (visited.has(p)) continue;
+        visited.add(p);
+        queue.push(p);
+      }
+    }
+    const byId = new Map(missionTasks.map((t) => [t.id, t]));
+    return closure
+      .map((id) => byId.get(id))
+      .filter((t): t is TaskInfo => !!t && !t.superseded_by && t.status !== "pending")
+      .map((t) => ({ id: t.id, title: t.title }));
+  }, [selectedAgent?.task_id, missionTasks, missionDeps]);
+
+  const reworkTarget = reworkCandidates[0] ?? null;
+
+  /**
+   * 用标注内容起草一份返工请求。
+   *
+   * 预填而不是直接提交：`file:line` + evaluator 原话构成的是**证据**，不是
+   * 返工理由。理由得由人写——"这里应该用 checked 加法"比"evaluator 说这行
+   * 有问题"对下一轮 agent 有用得多，而只有人知道前者。
+   */
+  const handleAnnotationRework = useCallback((ann: AnnotationInfo) => {
+    setReworkSeed(ann);
+  }, []);
+
   if (missions.length === 0) {
     return (
       <div className={styles.container}>
         <div className={styles.header}>
-          <span className={styles.headerTitle}>Code Review</span>
+          <span className={styles.headerTitle}>{t("header.title")}</span>
         </div>
         <div className={styles.emptyState}>
           <svg className={styles.emptyIcon} viewBox="0 0 48 48" fill="none">
@@ -300,9 +392,7 @@ export function ReviewView() {
               strokeLinejoin="round"
             />
           </svg>
-          <span className={styles.emptyText}>
-            No running or completed missions to review
-          </span>
+          <span className={styles.emptyText}>{t("header.noMissions")}</span>
         </div>
       </div>
     );
@@ -311,7 +401,7 @@ export function ReviewView() {
   return (
     <div className={styles.container}>
       <div className={styles.header}>
-        <span className={styles.headerTitle}>Code Review</span>
+        <span className={styles.headerTitle}>{t("header.title")}</span>
         <select
           className={styles.missionSelect}
           value={selectedMissionId ?? ""}
@@ -360,10 +450,10 @@ export function ReviewView() {
         )}
 
         {loadingDiff ? (
-          <div className={styles.loading}>Loading diff...</div>
+          <div className={styles.loading}>{t("diff.loading")}</div>
         ) : agents.length === 0 ? (
           <div className={styles.emptyState}>
-            <span className={styles.emptyText}>No agents for this mission</span>
+            <span className={styles.emptyText}>{t("diff.noAgents")}</span>
           </div>
         ) : (
           <div className={styles.diffArea}>
@@ -372,6 +462,7 @@ export function ReviewView() {
               selectedPath={selectedFilePath}
               onSelect={setSelectedFilePath}
               fileScores={fileScores}
+              groupLabel={selectedAgent?.name}
             />
             <DiffViewer
               file={selectedFile}
@@ -379,6 +470,7 @@ export function ReviewView() {
               annotations={fileAnnotations}
               fileScore={currentFileScore}
               onAnnotationStatusChange={handleAnnotationStatusChange}
+              onRequestRework={reworkTarget ? handleAnnotationRework : undefined}
             />
           </div>
         )}
@@ -391,6 +483,30 @@ export function ReviewView() {
           />
         )}
       </div>
+
+      <Toast
+        message={toast ?? ""}
+        visible={toast !== null}
+        onDismiss={handleDismissToast}
+      />
+
+      {/* 默认投诉被评审节点本身；下拉里可以改投它的任一祖先。
+          证据栏预填 `file:line` + evaluator 原话——这部分复述没有信息增量，
+          让用户手抄一遍只会让他们干脆不填。 */}
+      <ReworkRequestDialog
+        open={reworkSeed !== null}
+        task={reworkTarget}
+        candidates={reworkCandidates}
+        initialEvidence={
+          reworkSeed
+            ? `${reworkSeed.file_path}:${reworkSeed.line_number}\n${reworkSeed.message}${
+                reworkSeed.suggestion ? `\n\n${reworkSeed.suggestion}` : ""
+              }`
+            : undefined
+        }
+        onClose={() => setReworkSeed(null)}
+        onSubmitted={() => setToast(t("annotation.reworkFiled"))}
+      />
     </div>
   );
 }
