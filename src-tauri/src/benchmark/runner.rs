@@ -1272,6 +1272,7 @@ mod tests {
     }
     #[test]
     fn benchmark_proxy_env_detection_checks_standard_proxy_vars() {
+        let _guard = crate::test_env_lock();
         let keys = [
             "ALL_PROXY",
             "all_proxy",

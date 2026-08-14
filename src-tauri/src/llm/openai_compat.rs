@@ -894,12 +894,6 @@ impl LlmProvider for OpenAICompatProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Mutex, OnceLock};
-
-    fn env_lock() -> &'static Mutex<()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-    }
 
     fn provider() -> OpenAICompatProvider {
         OpenAICompatProvider::new("k".into(), "https://example.com".into())
@@ -907,7 +901,7 @@ mod tests {
 
     #[test]
     fn proxy_env_detection_checks_standard_proxy_vars() {
-        let _guard = env_lock().lock().unwrap();
+        let _guard = crate::test_env_lock();
         let keys = [
             "ALL_PROXY",
             "all_proxy",

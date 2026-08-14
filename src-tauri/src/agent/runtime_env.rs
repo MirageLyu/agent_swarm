@@ -187,16 +187,10 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Mutex, OnceLock};
-
-    fn env_lock() -> &'static Mutex<()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-    }
 
     #[test]
     fn runtime_profile_redacts_proxy_values_and_renders_capabilities() {
-        let _guard = env_lock().lock().unwrap();
+        let _guard = crate::test_env_lock();
         let previous = std::env::var_os("ALL_PROXY");
         std::env::set_var("ALL_PROXY", "http://secret-proxy.example");
         let profile = RuntimeEnvironmentProfile::collect(Path::new("/tmp/workspace"));

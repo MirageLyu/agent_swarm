@@ -9,6 +9,27 @@ pub mod mission_template;
 pub mod skills;
 pub mod tools;
 
+/// 进程级环境变量的**唯一**测试锁。
+///
+/// `std::env::set_var` 改的是整个进程的状态，而 cargo 默认多线程跑测试。
+/// 之前三个模块（`llm::openai_compat` / `benchmark::runner` / `agent::runtime_env`）
+/// 各自定义了一个私有 `env_lock()` —— 三把不同的锁守同一份全局状态，等于没锁：
+/// A 刚 `remove_var("ALL_PROXY")` 并断言"没有代理"，B 在另一个线程
+/// `set_var("ALL_PROXY", ...)`，A 的断言就炸。表现是随机某个 proxy 测试偶发失败，
+/// 重跑必过——最容易被当成"环境抖动"放过去的那类假象。
+///
+/// 任何要读写进程环境变量的测试都必须先拿这把锁。
+///
+/// 中毒的锁照样能用：这把锁只做互斥，不保护任何不变量——某个测试 panic
+/// 不该让后续所有 env 测试跟着失败，所以这里显式吞掉 `PoisonError`。
+#[cfg(test)]
+pub(crate) fn test_env_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 use agent::approval::ApprovalCoordinator;
 use agent::planner_fetch::PlannerFetchCoordinator;
 use agent::{AgentRegistry, Scheduler};
