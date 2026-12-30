@@ -8,12 +8,9 @@
  *   下次启动还原成 backend 旧值即可（一次性体验损失，不是数据损失）
  */
 import { useTranslation } from "react-i18next";
-import {
-  SUPPORTED_LANGUAGES,
-  changeLanguage,
-  type SupportedLanguage,
-} from "../../i18n";
+import { SUPPORTED_LANGUAGES, changeLanguage, type SupportedLanguage } from "../../i18n";
 import { commands } from "../../ipc/commands";
+import { HintTooltip } from "../ui";
 import styles from "./LanguageSection.module.css";
 
 export function LanguageSection() {
@@ -28,9 +25,11 @@ export function LanguageSection() {
   };
 
   return (
-    <div className={styles.section}>
-      <h3 className={styles.title}>{t("languageHeader")}</h3>
-      <p className={styles.intro}>{t("languageIntro")}</p>
+    <div className={styles.section} data-component="LanguageSection">
+      <div className={styles.titleRow}>
+        <h3 className={styles.title}>{t("languageHeader")}</h3>
+        <HintTooltip text={t("languageIntro")} ariaLabel={t("languageIntro")} />
+      </div>
       <div className={styles.field}>
         <label className={styles.label}>{t("languageLabel")}</label>
         <div className={styles.segment} role="radiogroup">

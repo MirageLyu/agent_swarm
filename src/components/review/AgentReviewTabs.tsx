@@ -38,7 +38,7 @@ export function AgentReviewTabs({
   if (agents.length === 0) return null;
 
   return (
-    <div className={styles.tabBar}>
+    <div className={styles.tabBar} data-component="AgentReviewTabs">
       {agents.map((agent) => {
         const reviewStatus = reviewStatuses[agent.id];
         const statusClass =

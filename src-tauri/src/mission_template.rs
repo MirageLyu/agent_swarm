@@ -7,7 +7,7 @@ use crate::agent::planner::{validate_task_graph, PlannerTask};
 use crate::commands::{DependencyInfo, MissionDetail};
 
 pub const CURRENT_SCHEMA_VERSION: &str = "1";
-pub const TEMPLATE_KIND: &str = "miragenty/mission-template";
+pub const TEMPLATE_KIND: &str = "agent_swarm/mission-template";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MissionTemplate {
@@ -142,7 +142,7 @@ pub fn validate_template(template: &MissionTemplate) -> Result<()> {
 
     if version > CURRENT_SCHEMA_VERSION.parse::<u32>().unwrap() {
         bail!(
-            "Unsupported schema_version {version}. This version of Miragenty supports up to {CURRENT_SCHEMA_VERSION}"
+            "Unsupported schema_version {version}. This version of AgentSwarm supports up to {CURRENT_SCHEMA_VERSION}"
         );
     }
 
@@ -264,7 +264,7 @@ mod tests {
     fn minimal_yaml() -> String {
         r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test Mission
   description: A test
@@ -445,7 +445,7 @@ tasks:
     fn parse_valid_with_deps() {
         let yaml = r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Multi-task
   description: test
@@ -475,7 +475,7 @@ tasks:
     fn parse_missing_description_defaults_empty() {
         let yaml = r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: No Desc
 tasks:
@@ -492,7 +492,7 @@ tasks:
     fn parse_depends_on_defaults_empty() {
         let yaml = r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
 tasks:
@@ -510,7 +510,7 @@ tasks:
     #[test]
     fn reject_missing_schema_version() {
         let yaml = r#"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
 tasks:
@@ -527,7 +527,7 @@ tasks:
     fn reject_empty_schema_version() {
         let yaml = r#"
 schema_version: ""
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
 tasks:
@@ -544,7 +544,7 @@ tasks:
     fn reject_non_numeric_schema_version() {
         let yaml = r#"
 schema_version: "abc"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
 tasks:
@@ -561,7 +561,7 @@ tasks:
     fn reject_future_schema_version() {
         let yaml = r#"
 schema_version: "999"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
 tasks:
@@ -578,7 +578,7 @@ tasks:
     fn reject_zero_schema_version() {
         let yaml = r#"
 schema_version: "0"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
 tasks:
@@ -612,7 +612,7 @@ tasks:
     fn reject_empty_mission_title() {
         let yaml = r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: "   "
   description: d
@@ -630,7 +630,7 @@ tasks:
     fn reject_empty_task_list() {
         let yaml = r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
 tasks: []
@@ -643,7 +643,7 @@ tasks: []
     fn reject_empty_task_title() {
         let yaml = r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
 tasks:
@@ -660,7 +660,7 @@ tasks:
     fn reject_invalid_complexity() {
         let yaml = r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
 tasks:
@@ -677,7 +677,7 @@ tasks:
     fn reject_self_dependency() {
         let yaml = r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
 tasks:
@@ -695,7 +695,7 @@ tasks:
     fn reject_invalid_dependency_ref() {
         let yaml = r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
 tasks:
@@ -713,7 +713,7 @@ tasks:
     fn reject_cyclic_dependency() {
         let yaml = r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
 tasks:
@@ -736,7 +736,7 @@ tasks:
     fn reject_three_node_cycle() {
         let yaml = r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
 tasks:
@@ -779,7 +779,7 @@ just_a_string: hello
     fn reject_yaml_tasks_not_array() {
         let yaml = r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
 tasks: "not an array"
@@ -795,7 +795,7 @@ tasks: "not an array"
 
     #[test]
     fn reject_json_input() {
-        let json = r#"{"schema_version": "1", "kind": "miragenty/mission-template", "mission": {"title": "T"}, "tasks": [{"id": "T1", "title": "T", "description": "d", "complexity": "low"}]}"#;
+        let json = r#"{"schema_version": "1", "kind": "agent_swarm/mission-template", "mission": {"title": "T"}, "tasks": [{"id": "T1", "title": "T", "description": "d", "complexity": "low"}]}"#;
         // YAML is a superset of JSON, so valid JSON should parse as valid YAML
         let result = parse_and_validate_yaml(json);
         assert!(result.is_ok());
@@ -819,7 +819,7 @@ tasks: "not an array"
     fn db_records_maps_deps_to_uuids() {
         let yaml = r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
   description: d
@@ -847,7 +847,7 @@ tasks:
     fn db_records_all_uuids_unique() {
         let yaml = r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
 tasks:
@@ -876,7 +876,7 @@ tasks:
     fn db_records_diamond_deps() {
         let yaml = r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Diamond
 tasks:
@@ -915,7 +915,7 @@ tasks:
             let yaml = format!(
                 r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
 tasks:
@@ -938,7 +938,7 @@ tasks:
         let yaml = format!(
             r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
 tasks:
@@ -964,7 +964,7 @@ tasks:
         }
         let yaml = format!(
             r#"schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Fan-out
 tasks:
@@ -990,7 +990,7 @@ tasks:
         ));
         let yaml = format!(
             r#"schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Fan-in
 tasks:
@@ -1006,7 +1006,7 @@ tasks:
         // depends_on with duplicate entries - not ideal but should not crash
         let yaml = r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
 tasks:
@@ -1028,7 +1028,7 @@ tasks:
     fn extra_yaml_fields_are_ignored() {
         let yaml = r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
   description: d
@@ -1050,7 +1050,7 @@ tasks:
     fn task_id_ordering_does_not_matter() {
         let yaml = r#"
 schema_version: "1"
-kind: miragenty/mission-template
+kind: agent_swarm/mission-template
 mission:
   title: Test
 tasks:

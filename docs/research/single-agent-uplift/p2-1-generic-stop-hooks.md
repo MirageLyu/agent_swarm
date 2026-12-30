@@ -43,7 +43,7 @@ GuardrailHook 包装暂未做：现有 task_complete → guardrail 路径不动�
 
 落地内容：
 1. **`agent/hooks/command.rs`**：`CommandHook` impl AgentHook —— `sh -c <command>` + 60s timeout + stdin/stdout JSON 协议 + matcher 子串匹配。10 个单测覆盖 Pass / Inject / Prevent stdout / 非 0 exit 转 advisory inject / timeout / malformed JSON 退化为 Pass
-2. **`agent/hooks/config.rs`**：`load_workspace_hooks` 从 `workspace/.miragenty/hooks.json` 加载——`allow_command_hooks=false` 立即 short-circuit 不读文件；schema 校验（未知 phase / 空 command 整条丢）+ 7 个单测
+2. **`agent/hooks/config.rs`**：`load_workspace_hooks` 从 `workspace/.agent_swarm/hooks.json` 加载——`allow_command_hooks=false` 立即 short-circuit 不读文件；schema 校验（未知 phase / 空 command 整条丢）+ 7 个单测
 3. **`AppConfig.allow_command_hooks: bool`** 默认 false + ConfigResponse / UpdateConfigRequest 字段 + `update_config` 写入时 `tracing::info!` 记录开关变更（audit log）
 4. **`scheduler.rs`** 在 spawn engine 前调用 loader，仅在 `hook_count > 0` 时 `with_hooks`
 5. **`SettingsView.tsx` Developer 区块**：allow_command_hooks segmented control + i18n（en/zh）含 RCE 警告说明 + 即点即保存（无 dirty 二段式，避免幻觉成功）
@@ -117,7 +117,7 @@ for await (const result of generator) {
 
 ## 2. 目标行为
 
-### 2.1 Hook Phase 清单（Miragenty 适配版）
+### 2.1 Hook Phase 清单（AgentSwarm 适配版）
 
 | Phase | 触发时机 | 典型用途 |
 | --- | --- | --- |
@@ -129,7 +129,7 @@ for await (const result of generator) {
 | `Stop` | LLM 不再产 tool_use（自然 turn 结束）或调 task_complete | 全套质量检查、提交前钩子 |
 | `TaskCompleted` | guardrail 全部通过、status → completed 之前 | publish artifact、send notification |
 
-**Miragenty 特化**：不引入 Claude Code 的 `TeammateIdle`（multi-agent 概念已在 Scheduler 层）。`Stop` 在 Miragenty 等同于 `task_complete + guardrail_pass`。
+**AgentSwarm 特化**：不引入 Claude Code 的 `TeammateIdle`（multi-agent 概念已在 Scheduler 层）。`Stop` 在 AgentSwarm 等同于 `task_complete + guardrail_pass`。
 
 ### 2.2 Hook 返回类型
 
@@ -154,7 +154,7 @@ pub enum HookSeverity {
 
 ```rust
 pub enum HookKind {
-    /// 内置 hook：trait object，Miragenty 自带（如现有 guardrail 包装）
+    /// 内置 hook：trait object，AgentSwarm 自带（如现有 guardrail 包装）
     Builtin(Arc<dyn AgentHook>),
     /// 外部命令：shell command，stdin 喂 JSON 上下文，stdout 解析 JSON HookOutcome
     Command { cmd: String, timeout_secs: u32 },
@@ -169,10 +169,10 @@ pub enum HookKind {
 
 | 配置层 | 文件 / 表 | 适用范围 |
 | --- | --- | --- |
-| Workspace（最常用） | `<workspace>/.miragenty/hooks.json` | 当前 mission 所在 git repo 全部 mission |
-| User-global | `~/Library/Application Support/com.miragenty.app/hooks.json` | 用户所有 mission |
+| Workspace（最常用） | `<workspace>/.agent_swarm/hooks.json` | 当前 mission 所在 git repo 全部 mission |
+| User-global | `~/Library/Application Support/com.agentswarm.app/hooks.json` | 用户所有 mission |
 | Mission-level | DB `missions.hooks_override JSON` | 单个 mission 临时覆盖 |
-| Built-in | 编译期注册 | Miragenty 内置（如 Guardrail wrapped 版） |
+| Built-in | 编译期注册 | AgentSwarm 内置（如 Guardrail wrapped 版） |
 
 加载顺序：built-in → user-global → workspace → mission-level，后者覆盖前者同 phase 同 matcher 配置。
 
@@ -475,7 +475,7 @@ pub enum HookSpec {
 }
 
 pub fn load_workspace_hooks(workspace_path: &Path) -> Result<HookRegistry> {
-    let path = workspace_path.join(".miragenty/hooks.json");
+    let path = workspace_path.join(".agent_swarm/hooks.json");
     if !path.exists() { return Ok(HookRegistry::new()); }
     let text = std::fs::read_to_string(&path)?;
     let file: HooksFile = serde_json::from_str(&text)?;
@@ -600,14 +600,14 @@ async fn test_hook_prevent_terminal_fails_agent() {
 }
 
 async fn test_workspace_hooks_loaded_from_config() {
-    // 在 mock workspace 写一个 .miragenty/hooks.json
+    // 在 mock workspace 写一个 .agent_swarm/hooks.json
     // 启动 agent，验证 hook 实际被注册并触发
 }
 ```
 
 ### 4.3 手动 E2E
 
-写一个 workspace `.miragenty/hooks.json`：
+写一个 workspace `.agent_swarm/hooks.json`：
 
 ```json
 {
@@ -691,7 +691,7 @@ step/agent termination as configured.
 ```
 
 ```
-feat(agent): support command-type hooks loaded from .miragenty/hooks.json
+feat(agent): support command-type hooks loaded from .agent_swarm/hooks.json
 
 Load workspace-level hooks.json when allow_command_hooks is enabled in
 settings. Commands receive JSON HookContext over stdin and can return

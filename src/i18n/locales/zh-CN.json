@@ -11,6 +11,7 @@
     "close": "关闭",
     "open": "打开",
     "loading": "加载中…",
+    "moreInfo": "查看说明",
     "refresh": "刷新",
     "retry": "重试",
     "back": "返回",
@@ -62,7 +63,7 @@
     }
   },
   "nav": {
-    "appTitle": "Miragenty 指挥台",
+    "appTitle": "CodeAgentCLI Desktop",
     "missions": "任务",
     "preflight": "起飞前",
     "workspace": "工作区",
@@ -82,7 +83,8 @@
       "toggleTheme": "切换主题",
       "sendBreadcrumb": "发送提示",
       "breadcrumbPlaceholder": "输入要广播给所有运行中 Agent 的提示…",
-      "breadcrumbHint": "按 ⏎ 广播给「{{mission}}」中所有运行中的 Agent，Esc 返回。"
+      "breadcrumbHint": "按 ⏎ 广播给「{{mission}}」中所有运行中的 Agent，Esc 返回。",
+      "newThread": "新建对话"
     },
     "metrics": {
       "agents": "Agent："
@@ -91,16 +93,36 @@
       "label": "Agent",
       "empty": "暂无 Agent",
       "idle": "空闲"
-    }
+    },
+    "thread": "对话",
+    "threads": "对话",
+    "newThread": "新建对话",
+    "newMission": "新建任务",
+    "openRepository": "打开仓库…",
+    "openRepositoryFirst": "请先打开仓库",
+    "noProject": "未选择项目",
+    "noThreads": "暂无对话",
+    "noMissions": "暂无任务",
+    "project": "项目",
+    "mission": "任务"
   },
   "settings": {
     "title": "设置",
+    "pageSubtitle": "配置模型供应商、API 密钥与运行时参数。",
     "providerHeader": "LLM 供应商",
+    "connectionIntro": "设置模型请求的端点、默认模型与供应商标识；测试连接不会保存改动。",
+    "quickPresetLabel": "快捷预设",
+    "presetDeepSeekName": "DeepSeek 官方 API",
+    "presetDeepSeekMeta": "api.deepseek.com · deepseek-v4-flash",
     "agentsHeader": "Agent",
+    "agentsIntro": "控制单个任务的并发、步数、超时与输出 token 上限。",
     "providerPlaceholder": "openai",
     "baseUrlPlaceholder": "https://api.openai.com/v1",
+    "baseUrlHint": "OpenAI 兼容 Chat Completions 端点，通常以 /v1 结尾。",
+    "baseUrlInvalid": "请输入以 http:// 或 https:// 开头的有效地址。",
     "modelPlaceholder": "gpt-4o",
     "modelLabel": "模型",
+    "modelHint": "Planner、Agent 与 Chat 默认使用的模型。",
     "providerNameLabel": "供应商",
     "providerHint": "供应商标识，用于路由 API 密钥查询（如 openai、anthropic、openai_compat）。",
     "configSavedHint": "配置已保存。新值在下一次 Agent 运行时生效。",
@@ -114,6 +136,10 @@
     "defaultModelLabel": "默认模型",
     "apiKeyLabel": "API 密钥",
     "apiKeyPlaceholder": "粘贴密钥（sk-… / sk-ant-…）",
+    "showKey": "显示",
+    "hideKey": "隐藏",
+    "apiKeyProviderMismatch": "供应商已改为「{{current}}」——保存密钥时会一并应用新的供应商与端点（当前密钥属于「{{saved}}」）。",
+    "apiKeyAutoSaveHint": "保存密钥时会一并保存当前的供应商、Base URL 与默认模型；DeepSeek 官方 API 只需选择预设并粘贴密钥即可。",
     "apiKeyConfigured": "已配置",
     "apiKeyMissing": "未配置",
     "saveKey": "保存密钥",
@@ -157,6 +183,9 @@
     "exporting": "导出中…",
     "exportDiagnosticsSuccess": "已写入 {{size}} 到 {{path}}（包含 {{count}} 个日志文件）。",
     "exportDiagnosticsError": "导出失败：{{message}}",
+    "openLogDirectory": "打开日志目录",
+    "openLogDirectorySuccess": "已打开日志目录：{{path}}",
+    "openLogDirectoryError": "打开日志目录失败：{{message}}",
     "developerHeader": "开发者选项",
     "developerIntro": "面向 agent 循环内部调试的开关。默认值面向最终用户调优；仅在排查具体问题时打开。",
     "showSilentRecoveryLabel": "显示静默恢复事件",
@@ -174,7 +203,7 @@
     "fallbackStickyOn": "切换后保持使用 fallback（推荐）",
     "fallbackStickyOff": "下一 step 重新尝试主模型",
     "allowCommandHooksLabel": "允许 workspace 命令钩子（RCE 风险）",
-    "allowCommandHooksHint": "开启后，agent 在每次 mission 启动时会加载该 workspace 下的 `.miragenty/hooks.json` 并在 phase 边界（PostToolUse / Stop 等）通过 `sh -c` 执行注册的 shell 命令。默认关闭——这些命令以你的用户权限运行，能编辑 workspace 的任何人都可触发任意代码执行。仅在审计过 hook 内容后打开。每个 hook 60s 超时，失败时仅降级为 advisory inject 而不会强杀 agent。",
+    "allowCommandHooksHint": "开启后，agent 在每次 mission 启动时会加载该 workspace 下的 `.agent_swarm/hooks.json` 并在 phase 边界（PostToolUse / Stop 等）通过 `sh -c` 执行注册的 shell 命令。默认关闭——这些命令以你的用户权限运行，能编辑 workspace 的任何人都可触发任意代码执行。仅在审计过 hook 内容后打开。每个 hook 60s 超时，失败时仅降级为 advisory inject 而不会强杀 agent。",
     "allowCommandHooksOn": "允许（已审计）",
     "allowCommandHooksOff": "禁用（默认，安全）",
     "explicitMergeNodeLabel": "启用显式 Merge 节点",
@@ -184,6 +213,13 @@
     "mergeVerifyCommandLabel": "Merge 节点 verify 命令（全局默认）",
     "mergeVerifyCommandPlaceholder": "如 cargo check、npm run build、pnpm test",
     "mergeVerifyCommandHint": "Merge agent 调用 `task_complete` 前**必须**成功执行（exit code = 0）的 shell 命令。通过 CommandPasses guardrail 强制，300s 超时。留空 = 不设硬 gate（merge agent 仍可用 shell_exec 自评，但无自动校验）。「启用显式 merge 节点」关闭时此项禁用。",
+    "runtimeHeader": "CodeAgentCLI 运行时",
+    "runtimeIntro": "所有 agent 循环（编码 agent、planner、evaluator、follow-up chat）统一运行在 CodeAgentCLI ACP harness 上，AgentSwarm 工作流工具通过本地 MCP server 桥接。",
+    "runtimeBackendLabel": "Agent harness",
+    "runtimeBackendValue": "CodeAgentCLI ACP",
+    "codeagentBinaryLabel": "CodeAgentCLI 可执行文件路径",
+    "codeagentBinaryPlaceholder": "留空自动探测",
+    "codeagentBinaryHint": "可选的 `codeagentcli` 可执行文件路径覆盖。留空时依次从 AGENT_SWARM_CODEAGENT_BIN、打包资源、开发期回退路径或 PATH 解析。",
     "reworkHeader": "返工闭环与共享探查",
     "reworkIntro": "当下游任务发现上游产出有问题时，返工闭环会重跑上游任务以及所有已经基于它构建的下游。共享探查缓存则避免并行 agent 反复摸索同一份代码库。",
     "reworkEnabledLabel": "返工闭环",
@@ -318,7 +354,7 @@
       "descPlaceholder": "例如：实现用户认证系统，包含注册、登录和密码重置",
       "repoSection": "项目仓库",
       "fromScratchTitle": "从零开始",
-      "fromScratchDesc": "自动在 <code>~/miragenty-workspaces/</code> 下创建并 git init",
+      "fromScratchDesc": "自动在 <code>~/agent_swarm-workspaces/</code> 下创建并 git init",
       "fromExistingTitle": "已有仓库",
       "fromExistingDesc": "选择本地目录，Pre-flight / Planner 可只读浏览 codebase",
       "pickDirectory": "选择目录…",
@@ -386,6 +422,10 @@
       "hideReferenceEdges": "隐藏参考依赖 ({{count}})",
       "referenceEdgesHint": "参考依赖：携带文档型 artifact 的边（架构文档 / 接口契约 / 报告等）。默认折叠以避免视觉拥挤；展开可查看完整 artifact 流向。",
       "referenceFanOutTooltip": "该节点向下游分发 {{count}} 份文档型 artifact（已折叠）。点击工具栏「显示参考依赖」展开。",
+      "referenceEdgeTooltip": "参考依赖（文档型 artifact），不阻塞执行；默认隐藏。",
+      "showRedundantEdges": "显示冗余依赖 ({{count}})",
+      "hideRedundantEdges": "隐藏冗余依赖 ({{count}})",
+      "redundantEdgesHint": "冗余依赖：某任务直连了一个它已通过其他上游间接依赖的任务。默认隐藏；展开可查看原始依赖边集。",
       "defectEdgeTooltip": "返工投诉（{{severity}}）——下游节点报告该上游节点的产出有问题。"
     },
     "taskNode": {
@@ -549,7 +589,43 @@
       "hideEvidence": "收起证据",
       "dismiss": "否决",
       "dismissHint": "把这条投诉判为误报。不消耗返工额度，也不改变 DAG。"
-    }
+    },
+    "workspace": {
+      "empty": "还没有 Mission。描述一个目标，swarm 会澄清需求、规划 DAG 并执行。",
+      "newMission": "新建 Mission",
+      "stagesAria": "Mission 阶段",
+      "dismiss": "关闭",
+      "progress": "{{completed}}/{{total}} 个任务",
+      "stop": "停止",
+      "restart": "重启",
+      "export": "导出",
+      "delete": "删除",
+      "stages": {
+        "draft": "草稿",
+        "preflight": "澄清",
+        "contract": "合同",
+        "dag": "DAG",
+        "running": "执行",
+        "review": "评审",
+        "delivery": "交付",
+        "report": "报告"
+      },
+      "draft": {
+        "eyebrow": "草稿 Mission",
+        "statusLabel": "状态：{{status}}",
+        "preflightTitle": "开始 Preflight",
+        "preflightHint": "先澄清需求并签订合同，再生成 DAG。",
+        "startPreflight": "开始 Preflight",
+        "startingPreflight": "启动中…",
+        "quickPlanTitle": "快速规划",
+        "quickPlanHint": "跳过错峰澄清，直接让 Planner 生成任务 DAG。",
+        "quickPlan": "快速规划",
+        "hasTasks": "已有 {{count}} 个任务。",
+        "openDag": "打开 DAG"
+      },
+      "planFailed": "生成任务计划失败。"
+    },
+    "planFailed": "生成任务计划失败。"
   },
   "workspace": {
     "title": "工作区",
@@ -638,7 +714,8 @@
         "tokens": "{{count}} tokens"
       },
       "noEvents": "尚无事件"
-    }
+    },
+    "backToDag": "返回 DAG"
   },
   "report": {
     "title": "任务报告",
@@ -923,9 +1000,7 @@
       "needsReview": "待审查",
       "approved": "已通过",
       "summary": "{{files}} 个文件变更 · {{approved}} 已通过 · {{needsReview}} 待审查",
-      "approveAll": "全部通过",
-      "mergeAll": "全部合并",
-      "mergeAllNotice": "合并功能将在 Phase 2 开放，敬请期待"
+      "approveAll": "全部通过"
     },
     "tree": {
       "heading": "变更文件（{{count}}）",
@@ -996,6 +1071,124 @@
     "viewer": {
       "selectFile": "选择一个文件查看差异",
       "binaryFile": "二进制文件 — 无法显示差异"
+    }
+  },
+  "thread": {
+    "projectThread": "项目对话",
+    "userLabel": "你",
+    "assistantLabel": "助手",
+    "reasoning": "推理",
+    "toolUse": "工具",
+    "toolResult": "结果",
+    "toolError": "工具出错",
+    "defaultModel": "默认模型",
+    "modelLabel": "模型",
+    "promoteToMission": "升级为 Mission",
+    "promoteDisabledMissionActive": "该对话已有进行中的 Mission",
+    "missionActiveBanner": "Mission「{{title}}」进行中 —— 你的消息会作为提示发给运行中的 Agent。",
+    "openMission": "打开 Mission",
+    "errorBanner": "上一轮执行失败，可恢复会话继续。",
+    "resumeSession": "恢复会话",
+    "sending": "思考中…",
+    "send": "发送",
+    "stop": "停止",
+    "composerPlaceholder": "向这个仓库提问…",
+    "composerNotePlaceholder": "给运行中的 Mission 补充提示…",
+    "noteRouteHint": "Mission 运行中 —— 你的消息会作为提示注入。",
+    "missionProgress": "{{completed}}/{{total}} 个任务",
+    "missionStatus": {
+      "draft": "草稿",
+      "preflight": "预检中",
+      "planned": "已规划",
+      "running": "运行中",
+      "completed": "已完成",
+      "failed": "已失败"
+    },
+    "inlineApprovals": {
+      "title": "待审批（{{count}}）"
+    },
+    "noProject": {
+      "title": "先打开一个仓库",
+      "description": "选择一个本地 git 仓库，它会成为 Project，并拥有独立的 Thread 与 Mission。",
+      "action": "打开仓库…"
+    },
+    "noThread": {
+      "title": "还没有对话",
+      "description": "在此项目中开始新的对话，稍后可将它升级为 Mission。",
+      "action": "新建对话"
+    },
+    "timeline": {
+      "empty": "发一条消息开始对话。"
+    },
+    "status": {
+      "idle": "空闲",
+      "running": "运行中",
+      "awaiting_approval": "等待审批",
+      "mission_active": "Mission 进行中",
+      "error": "出错"
+    },
+    "sessionHint": {
+      "new": "新会话",
+      "resume": "已恢复会话",
+      "new_fallback": "新会话（附摘要）",
+      "note": "已路由到 Mission"
+    },
+    "mergeStatus": {
+      "merged": "变更已合并",
+      "not_merged": "变更未合并",
+      "conflict": "合并冲突",
+      "not_applicable": "无需合并"
+    },
+    "handoff": {
+      "outcome": {
+        "success": "成功",
+        "partial": "部分完成",
+        "failed": "失败",
+        "cancelled": "已取消"
+      },
+      "tasks": "{{completed}}/{{total}} 个任务",
+      "openDefects_one": "{{count}} 个未解决缺陷",
+      "openDefects_other": "{{count}} 个未解决缺陷",
+      "viewReport": "查看报告",
+      "viewDag": "查看 DAG"
+    },
+    "composer": {
+      "title": "新建 Mission",
+      "subtitle": "描述目标。Swarm 会澄清需求、规划 DAG 并并发执行。",
+      "fromThreadHint": "把当前对话升级为一个有界 Mission，结果会回到这个对话。",
+      "descriptionLabel": "Mission 描述",
+      "descriptionPlaceholder": "想让 swarm 完成什么？",
+      "repoSource": "仓库",
+      "repoExisting": "当前项目：{{name}}",
+      "repoScratch": "从零开始",
+      "repoPick": "选择其他目录…",
+      "repoPickEmpty": "尚未选择目录",
+      "pickDirectory": "选择目录…",
+      "creating": "创建中…",
+      "create": "创建 Mission",
+      "errorEmpty": "请先描述 Mission。",
+      "errorPickDirectory": "请选择一个仓库目录。",
+      "needProject": "请先打开仓库再创建 Mission。"
+    },
+    "settings": {
+      "profile": "Thread profile",
+      "profileDefault": "Profile：默认（coding）",
+      "profileCoding": "编码",
+      "profileChat": "对话",
+      "permission": "工具权限策略",
+      "permissionDefault": "权限：默认（Mission 期间询问）",
+      "permissionAutoAllow": "自动放行工具",
+      "permissionAutoDeny": "自动拒绝工具"
+    },
+    "diff": {
+      "toggle": "变更",
+      "title": "工作区改动",
+      "loading": "加载中…",
+      "refresh": "刷新",
+      "close": "关闭"
+    },
+    "terminal": {
+      "open": "终端"
     }
   }
 }

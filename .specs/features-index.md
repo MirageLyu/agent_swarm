@@ -1,7 +1,7 @@
 # 特性文档索引
 
 **最后更新时间**: 2026-05-22  
-**项目路径**: /Users/miragelyu/T7/Miragenty
+**项目路径**: /Users/miragelyu/T7/AgentSwarm
 
 ---
 

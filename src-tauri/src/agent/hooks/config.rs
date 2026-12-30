@@ -8,12 +8,12 @@
 //! ## 1. 默认禁用
 //!
 //! `AppConfig.allow_command_hooks: bool` 默认 false。loader 见此 false 时**完全不读**
-//! 任何 hooks.json 文件，即便 `.miragenty/hooks.json` 存在也不解析、不日志、不报错。
+//! 任何 hooks.json 文件，即便 `.agent_swarm/hooks.json` 存在也不解析、不日志、不报错。
 //! 让 agent 100% 等同 P2-1 Phase B 行为（仅内置 hook）。
 //!
-//! ## 2. 仅 workspace `.miragenty/hooks.json`
+//! ## 2. 仅 workspace `.agent_swarm/hooks.json`
 //!
-//! 不接受 `~/.miragenty/hooks.json` 这类用户全局路径。理由：mission 描述里恶意指令可
+//! 不接受 `~/.agent_swarm/hooks.json` 这类用户全局路径。理由：mission 描述里恶意指令可
 //! 引导 agent 改全局 hook 路径，让**下次任何 mission**都被打入毒钩子。workspace 范围
 //! 让爆炸半径限制在单 repo，且用户在每个 repo 看 PR 时能审计。
 //!
@@ -86,7 +86,7 @@ impl Default for HookLoadOutcome {
     }
 }
 
-/// 把 hooks.json（位于 `workspace_path/.miragenty/hooks.json`）加载并注册到给定
+/// 把 hooks.json（位于 `workspace_path/.agent_swarm/hooks.json`）加载并注册到给定
 /// registry。
 ///
 /// **安全契约**：
@@ -106,7 +106,7 @@ pub fn load_workspace_hooks(
         return HookLoadOutcome::default();
     }
 
-    let hooks_file = workspace_path.join(".miragenty").join("hooks.json");
+    let hooks_file = workspace_path.join(".agent_swarm").join("hooks.json");
     if !hooks_file.exists() {
         return HookLoadOutcome::default();
     }
@@ -195,7 +195,7 @@ mod tests {
 
     fn make_workspace_with_hooks_json(content: &str) -> TempDir {
         let dir = TempDir::new().unwrap();
-        let hooks_dir = dir.path().join(".miragenty");
+        let hooks_dir = dir.path().join(".agent_swarm");
         fs::create_dir_all(&hooks_dir).unwrap();
         fs::write(hooks_dir.join("hooks.json"), content).unwrap();
         dir

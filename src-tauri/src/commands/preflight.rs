@@ -1906,6 +1906,16 @@ pub async fn sign_contract(
     let mut planner_output = outcome.output;
     let planner_session_id = outcome.session_id.clone();
 
+    let pruned_edges =
+        crate::dag::reduce_transitive_dependencies(&mut planner_output.tasks);
+    if pruned_edges > 0 {
+        tracing::info!(
+            mission_id = %mission_id,
+            removed = pruned_edges,
+            "Pruned transitive-redundant task dependencies"
+        );
+    }
+
     // Explicit Merge Node v1：planner LLM 输出之后、tasks 入库之前，按配置
     // 注入 merge 节点。inject 算法保证：
     //   - 若开关关闭 → no-op，行为字节对等旧路径
@@ -2130,6 +2140,18 @@ pub async fn sign_contract(
     let _ = db.with_conn(|conn| {
         crate::db::queries::link_planner_session_to_mission(conn, &planner_session_id, &mission_id)
     });
+
+    // Phase 4: origin Thread 时间线摘要。
+    crate::commands::thread::append_and_emit_mission_event(
+        &app,
+        &mission_id,
+        "contract_signed",
+        &format!("Contract signed — {} task(s) planned.", tasks.len()),
+        Some(serde_json::json!({
+            "stage": "planned",
+            "task_count": tasks.len(),
+        })),
+    );
 
     Ok(PlanMissionResponse {
         mission_id,

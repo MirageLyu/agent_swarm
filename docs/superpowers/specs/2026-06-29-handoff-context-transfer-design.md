@@ -5,7 +5,7 @@ Status: Draft design
 
 ## Problem
 
-Miragenty already emphasizes trustworthy hand-off across a mission: pre-flight contract, planner DAG, worktree-isolated agents, evaluator, mission report, delivery panel, and follow-up chat. The product README also states the core bet clearly: parallelism is commoditized, but trustworthy hand-off is not.
+AgentSwarm already emphasizes trustworthy hand-off across a mission: pre-flight contract, planner DAG, worktree-isolated agents, evaluator, mission report, delivery panel, and follow-up chat. The product README also states the core bet clearly: parallelism is commoditized, but trustworthy hand-off is not.
 
 This design adds a Claude Code Handoff / Context Transfer capability for session continuity. The goal is not to invent a new context system. It is to reproduce and integrate patterns already validated in existing open-source handoff implementations:
 
@@ -38,7 +38,7 @@ The immediate problem is that a long Claude Code session can contain decisions, 
 - Do not make handoff documents authoritative instructions that a future agent must blindly follow.
 - Do not store secrets, API keys, tokens, cookies, passwords, or sensitive personal information in handoff files.
 - Do not duplicate existing PRDs, plans, ADRs, issues, commits, diffs, or mission reports inside a handoff; reference paths or URLs instead.
-- Do not replace Miragenty's existing Mission Delivery Plane or Task Handoff Packet design. This feature complements it for Claude Code session continuity.
+- Do not replace AgentSwarm's existing Mission Delivery Plane or Task Handoff Packet design. This feature complements it for Claude Code session continuity.
 
 ## Source Mapping
 
@@ -51,9 +51,9 @@ The immediate problem is that a long Claude Code session can contain decisions, 
 | Consumed handoff mechanics | ContextHandoff Engine | Unique timestamped handoff files, list unconsumed `*.md`, rename consumed files to `_done.md`, cleanup after 7 days |
 | Hook automation | Continuous-Claude / ClawMem | PreCompact extraction, SessionStart bootstrap/resume, Stop handoff generation, postcompact injection as later automation |
 
-## Product Boundary in Miragenty
+## Product Boundary in AgentSwarm
 
-Miragenty already has adjacent concepts:
+AgentSwarm already has adjacent concepts:
 
 - **Mission Contract**: scope, constraints, exclusions, assumptions, and acceptance criteria before execution.
 - **Task Handoff Packet**: structured context passed from one mission task to downstream tasks.
@@ -65,7 +65,7 @@ This Handoff feature is different:
 - It is primarily a Claude Code session-continuity artifact.
 - It captures work-session state, not product-delivery state.
 - It can reference mission reports, plans, contracts, diffs, and commits rather than duplicate them.
-- It can later feed Miragenty follow-up/child-mission workflows, but it should first work as file-based skills.
+- It can later feed AgentSwarm follow-up/child-mission workflows, but it should first work as file-based skills.
 
 ## Architecture Overview
 
@@ -492,10 +492,10 @@ Use small fixture transcripts or synthetic session notes to verify:
 
 ## Open Questions
 
-- Should project-local handoffs live under `.claude/handoffs/` only, or should Miragenty expose them later in the Mission Delivery Workspace?
+- Should project-local handoffs live under `.claude/handoffs/` only, or should AgentSwarm expose them later in the Mission Delivery Workspace?
 - Should the baseline `/handoff` and project-local handoff be one skill with options or two distinct skills?
 - Which exact Claude Code hook configuration format should be targeted for this repository when hook automation begins?
-- Should consumed management default to global `~/.claude/handoffs/` like ContextHandoff Engine or project-local `.claude/handoffs/` for Miragenty work?
+- Should consumed management default to global `~/.claude/handoffs/` like ContextHandoff Engine or project-local `.claude/handoffs/` for AgentSwarm work?
 
 ## Recommended First Cut
 

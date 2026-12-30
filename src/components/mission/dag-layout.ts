@@ -18,6 +18,12 @@ export interface EdgeLayout {
   path: string;
   /** FM-15 v2.3：边语义分类（producer / reference）。旧 mission 默认 producer。 */
   kind: DependencyKind;
+  /** Anchor points from the source port to the target port. Long edges carry
+   * one point per intermediate layer (routed through dummy lanes). */
+  points: Array<{ x: number; y: number }>;
+  /** Point on the rendered curve near its midpoint (used for badges). */
+  midX: number;
+  midY: number;
 }
 
 export interface DagLayout {
@@ -34,6 +40,283 @@ const NODE_GAP = 32;
 const PADDING = 48;
 const PORT_MARGIN = 12;
 const BARYCENTRIC_ITERATIONS = 6;
+const EDGE_TENSION = 0.4;
+/** Dummy lanes reserve a thin horizontal slot in intermediate layers so long
+ * edges never cross a real node. */
+const DUMMY_LANE_HEIGHT = 12;
+const DUMMY_LANE_GAP = 16;
+const DUMMY_PREFIX = "__dummy__";
+
+export interface DependencyReduction {
+  /** Dependencies with transitive-redundant producer edges removed. */
+  dependencies: DependencyInfo[];
+  /** Producer edges removed because another dependency already implies them. */
+  redundant: DependencyInfo[];
+}
+
+function reachesUpstream(
+  depsByTask: Map<string, Set<string>>,
+  start: string,
+  target: string,
+): boolean {
+  if (start === target) return false;
+  const stack = [start];
+  const seen = new Set<string>();
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (cur === target) return true;
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    for (const next of depsByTask.get(cur) ?? []) {
+      if (!seen.has(next)) stack.push(next);
+    }
+  }
+  return false;
+}
+
+/**
+ * Transitive reduction for the DAG display layer.
+ *
+ * A producer edge `X -> d` (`d` is an upstream task of `X`) is redundant when
+ * `X` has another upstream `e` that already reaches `d` transitively
+ * (`e -> ... -> d`). Keeping only direct predecessors preserves reachability
+ * and artifact closure but removes cross-layer shortcut edges that make the
+ * graph unreadable. Reference edges are provenance annotations and are kept.
+ */
+export function reduceTransitiveDependencies(
+  dependencies: DependencyInfo[],
+): DependencyReduction {
+  const producerEdges: DependencyInfo[] = [];
+  for (const dep of dependencies) {
+    if (dep.kind === "reference") continue;
+    producerEdges.push(dep);
+  }
+
+  const depsByTask = new Map<string, Set<string>>();
+  const seenKeys = new Set<string>();
+  const unique: DependencyInfo[] = [];
+  for (const dep of producerEdges) {
+    const key = `${dep.task_id}::${dep.depends_on}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    unique.push(dep);
+    let set = depsByTask.get(dep.task_id);
+    if (!set) {
+      set = new Set();
+      depsByTask.set(dep.task_id, set);
+    }
+    set.add(dep.depends_on);
+  }
+
+  const redundantKeys = new Set<string>();
+  const redundant: DependencyInfo[] = [];
+  for (const dep of unique) {
+    const peers = depsByTask.get(dep.task_id);
+    if (!peers) continue;
+    const isRedundant = Array.from(peers).some(
+      (peer) =>
+        peer !== dep.depends_on &&
+        reachesUpstream(depsByTask, peer, dep.depends_on),
+    );
+    if (isRedundant) {
+      redundantKeys.add(`${dep.task_id}::${dep.depends_on}`);
+      redundant.push(dep);
+    }
+  }
+
+  return {
+    dependencies: dependencies.filter(
+      (dep) =>
+        dep.kind === "reference" ||
+        !redundantKeys.has(`${dep.task_id}::${dep.depends_on}`),
+    ),
+    redundant,
+  };
+}
+
+/** Build a horizontal-tangent cubic spline through the anchor points. */
+export function buildEdgePath(points: Array<{ x: number; y: number }>): string {
+  if (points.length === 0) return "";
+  if (points.length === 1) {
+    return `M ${points[0].x} ${points[0].y}`;
+  }
+  if (points.length === 2) {
+    const [p0, p1] = points;
+    const cx = (p0.x + p1.x) / 2;
+    return `M ${p0.x} ${p0.y} C ${cx} ${p0.y}, ${cx} ${p1.y}, ${p1.x} ${p1.y}`;
+  }
+  let d = `M ${points[0].x} ${points[0].y}`;
+  for (let i = 0; i < points.length - 1; i++) {
+    const p0 = points[i];
+    const p1 = points[i + 1];
+    const dx = (p1.x - p0.x) * EDGE_TENSION;
+    d += ` C ${p0.x + dx} ${p0.y}, ${p1.x - dx} ${p1.y}, ${p1.x} ${p1.y}`;
+  }
+  return d;
+}
+
+/** Approximate the point at the middle of the spline path. */
+export function computeEdgeMidpoint(
+  points: Array<{ x: number; y: number }>,
+): { x: number; y: number } {
+  if (points.length === 0) return { x: 0, y: 0 };
+  if (points.length === 1) return points[0];
+  const segments = points.length - 1;
+  if (segments % 2 === 1) {
+    const i = (segments - 1) / 2;
+    const a = points[i];
+    const b = points[i + 1];
+    // At t = 0.5 a cubic with horizontally mirrored controls lands exactly at
+    // the average of its endpoints.
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  }
+  return points[segments / 2];
+}
+
+/**
+ * Shift an edge's endpoints (node drag) while keeping intermediate routing
+ * anchors untouched, then rebuild its path/midpoint.
+ */
+export function translateEdgeEndpoints(
+  edge: EdgeLayout,
+  dx1: number,
+  dy1: number,
+  dx2: number,
+  dy2: number,
+): EdgeLayout {
+  if (!dx1 && !dy1 && !dx2 && !dy2) return edge;
+  const points =
+    edge.points && edge.points.length >= 2
+      ? edge.points.map((p, i) =>
+          i === 0
+            ? { x: p.x + dx1, y: p.y + dy1 }
+            : i === edge.points.length - 1
+              ? { x: p.x + dx2, y: p.y + dy2 }
+              : p,
+        )
+      : [
+          { x: edge.x1 + dx1, y: edge.y1 + dy1 },
+          { x: edge.x2 + dx2, y: edge.y2 + dy2 },
+        ];
+  const mid = computeEdgeMidpoint(points);
+  return {
+    ...edge,
+    x1: edge.x1 + dx1,
+    y1: edge.y1 + dy1,
+    x2: edge.x2 + dx2,
+    y2: edge.y2 + dy2,
+    points,
+    path: buildEdgePath(points),
+    midX: mid.x,
+    midY: mid.y,
+  };
+}
+
+export interface ReferenceOverlayEdge {
+  from: string;
+  to: string;
+  path: string;
+  midX: number;
+  midY: number;
+  /** Shared horizontal trunk from the source node to the fan-out hub. Set on
+   * every edge of the same source (identical value) so the renderer can draw
+   * it once. */
+  trunkPath?: string;
+}
+
+/**
+ * Reference (document-style) dependencies are drawn as a provenance overlay on
+ * top of the producer layout. They never affect layer assignment or ordering.
+ *
+ * Edges sharing a source are fanned out from a hub just right of the source so
+ * N documents do not paint N overlapping curves over each other.
+ */
+export function computeReferenceOverlay(
+  dependencies: DependencyInfo[],
+  nodes: NodeLayout[],
+): ReferenceOverlayEdge[] {
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  // Group targets per source; keep insertion order stable for deterministic paths.
+  const group = new Map<string, NodeLayout[]>();
+  for (const dep of dependencies) {
+    if (dep.kind !== "reference") continue;
+    const source = nodeById.get(dep.depends_on);
+    const target = nodeById.get(dep.task_id);
+    if (!source || !target || source.id === target.id) continue;
+    let list = group.get(dep.depends_on);
+    if (!list) {
+      list = [];
+      group.set(dep.depends_on, list);
+    }
+    list.push(target);
+  }
+
+  const overlay: ReferenceOverlayEdge[] = [];
+  for (const [sourceId, targets] of group) {
+    const source = nodeById.get(sourceId)!;
+    const sorted = [...targets].sort((a, b) => a.y - b.y || a.id.localeCompare(b.id));
+    const forward = sorted.filter((t) => t.x >= source.x + NODE_WIDTH + 40);
+    const sameLayer = sorted.filter((t) => Math.abs(t.x - source.x) < 1);
+    const backward = sorted.filter(
+      (t) => t.x < source.x + NODE_WIDTH + 40 && Math.abs(t.x - source.x) >= 1,
+    );
+
+    if (forward.length > 0) {
+      const hubX = source.x + NODE_WIDTH + 36;
+      const hubY = source.y + NODE_HEIGHT / 2;
+      const trunkPath = `M ${source.x + NODE_WIDTH} ${hubY} L ${hubX} ${hubY}`;
+      for (const target of forward) {
+        const x2 = target.x;
+        const y2 = target.y + NODE_HEIGHT / 2;
+        const dx = Math.max(24, (x2 - hubX) * 0.5);
+        const path = `M ${hubX} ${hubY} C ${hubX + dx} ${hubY}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+        overlay.push({
+          from: sourceId,
+          to: target.id,
+          path,
+          midX: (hubX + x2) / 2,
+          midY: (hubY + y2) / 2,
+          trunkPath,
+        });
+      }
+    }
+
+    // Same-layer reference edges bow out to the right instead of looping back
+    // through the source/target boxes.
+    for (const target of sameLayer) {
+      const x1 = source.x + NODE_WIDTH;
+      const y1 = source.y + NODE_HEIGHT / 2;
+      const x2 = target.x + NODE_WIDTH;
+      const y2 = target.y + NODE_HEIGHT / 2;
+      const bowX = x1 + 42;
+      overlay.push({
+        from: sourceId,
+        to: target.id,
+        path: `M ${x1} ${y1} C ${bowX} ${y1}, ${bowX} ${y2}, ${x2} ${y2}`,
+        midX: x1 + 30,
+        midY: (y1 + y2) / 2,
+      });
+    }
+
+    // Backward reference edges (target in an earlier layer) keep a low bowed curve.
+    for (const target of backward) {
+      const x1 = source.x;
+      const y1 = source.y + NODE_HEIGHT / 2;
+      const x2 = target.x + NODE_WIDTH;
+      const y2 = target.y + NODE_HEIGHT / 2;
+      const cx = (x1 + x2) / 2;
+      const bow = 24 + Math.min(72, Math.abs(y2 - y1) * 0.12);
+      overlay.push({
+        from: sourceId,
+        to: target.id,
+        path: `M ${x1} ${y1} C ${cx} ${y1 + bow}, ${cx} ${y2 + bow}, ${x2} ${y2}`,
+        midX: (x1 + x2) / 2,
+        midY: (y1 + y2) / 2 + bow * 0.75,
+      });
+    }
+  }
+  return overlay;
+}
 
 export function computeDagLayout(
   tasks: TaskInfo[],
@@ -44,9 +327,13 @@ export function computeDagLayout(
   }
 
   // --- Deduplicate dependencies ---
+  // Reference edges are provenance annotations drawn as an overlay on top of
+  // the layout. They never participate in layer assignment or ordering, so
+  // toggling them on/off cannot disturb node positions.
   const depSet = new Set<string>();
   const uniqueDeps: DependencyInfo[] = [];
   for (const dep of dependencies) {
+    if (dep.kind === "reference") continue;
     const key = `${dep.task_id}::${dep.depends_on}`;
     if (!depSet.has(key)) {
       depSet.add(key);
@@ -56,13 +343,9 @@ export function computeDagLayout(
 
   // depMap: task_id → set of upstream ids (task depends on these)
   const depMap = new Map<string, Set<string>>();
-  // successors: source_id → set of downstream ids (these depend on source)
-  const successors = new Map<string, Set<string>>();
   for (const dep of uniqueDeps) {
     if (!depMap.has(dep.task_id)) depMap.set(dep.task_id, new Set());
     depMap.get(dep.task_id)!.add(dep.depends_on);
-    if (!successors.has(dep.depends_on)) successors.set(dep.depends_on, new Set());
-    successors.get(dep.depends_on)!.add(dep.task_id);
   }
 
   // --- Layer assignment (longest-path) ---
@@ -100,11 +383,60 @@ export function computeDagLayout(
 
   const numLayers = Math.max(...layers.keys()) + 1;
 
-  // --- Barycentric ordering (Sugiyama-style crossing reduction) ---
-  // Initial order: by original task array index
+  // --- Dummy nodes for long edges ---
+  // A producer edge spanning multiple layers gets one dummy slot per
+  // intermediate layer. Dummies participate in barycentric ordering and
+  // reserve a lane, so the routed curve never crosses a real node.
   const taskIndex = new Map(tasks.map((t, i) => [t.id, i]));
+  const initialOrder = new Map<string, number>(taskIndex);
+  const orderDeps = new Map<string, Set<string>>();
+  const orderSucc = new Map<string, Set<string>>();
+  const ensureOrderNode = (id: string) => {
+    if (!orderDeps.has(id)) orderDeps.set(id, new Set());
+    if (!orderSucc.has(id)) orderSucc.set(id, new Set());
+  };
+  for (const task of tasks) ensureOrderNode(task.id);
+  const addOrderEdge = (child: string, parent: string) => {
+    ensureOrderNode(child);
+    ensureOrderNode(parent);
+    orderDeps.get(child)!.add(parent);
+    orderSucc.get(parent)!.add(child);
+  };
+  const edgeKey = (dep: DependencyInfo) =>
+    `${dep.depends_on}::${dep.task_id}`;
+  const dummyId = (key: string, layer: number) =>
+    `${DUMMY_PREFIX}${key}__${layer}`;
+
+  for (const dep of uniqueDeps) {
+    const fromLayer = layerOf.get(dep.depends_on) ?? 0;
+    const toLayer = layerOf.get(dep.task_id) ?? 0;
+    if (!layers.has(fromLayer) || !layers.has(toLayer)) continue;
+    if (toLayer - fromLayer <= 1) {
+      addOrderEdge(dep.task_id, dep.depends_on);
+      continue;
+    }
+    const key = edgeKey(dep);
+    const srcIdx = taskIndex.get(dep.depends_on) ?? 0;
+    const dstIdx = taskIndex.get(dep.task_id) ?? 0;
+    let prev = dep.depends_on;
+    for (let l = fromLayer + 1; l < toLayer; l++) {
+      if (!layers.has(l)) layers.set(l, []);
+      const did = dummyId(key, l);
+      ensureOrderNode(did);
+      layers.get(l)!.push(did);
+      initialOrder.set(
+        did,
+        srcIdx + (dstIdx - srcIdx) * ((l - fromLayer) / (toLayer - fromLayer)),
+      );
+      addOrderEdge(did, prev);
+      prev = did;
+    }
+    addOrderEdge(dep.task_id, prev);
+  }
+
+  // --- Barycentric ordering (Sugiyama-style crossing reduction) ---
   for (const [, ids] of layers) {
-    ids.sort((a, b) => (taskIndex.get(a) ?? 0) - (taskIndex.get(b) ?? 0));
+    ids.sort((a, b) => (initialOrder.get(a) ?? 0) - (initialOrder.get(b) ?? 0));
   }
 
   // positionInLayer: nodeId → index within its layer (updated each iteration)
@@ -120,9 +452,9 @@ export function computeDagLayout(
 
   function neighbors(id: string, direction: "up" | "down"): string[] {
     if (direction === "up") {
-      return [...(depMap.get(id) ?? [])];
+      return [...(orderDeps.get(id) ?? [])];
     }
-    return [...(successors.get(id) ?? [])];
+    return [...(orderSucc.get(id) ?? [])];
   }
 
   function barycenter(id: string, direction: "up" | "down"): number | null {
@@ -157,24 +489,49 @@ export function computeDagLayout(
   }
 
   // --- Coordinate assignment ---
-  const nodeMap = new Map<string, NodeLayout>();
-  let maxNodesInLayer = 0;
-  for (const [, ids] of layers) {
-    maxNodesInLayer = Math.max(maxNodesInLayer, ids.length);
-  }
-
+  const isDummy = (id: string) => id.startsWith(DUMMY_PREFIX);
+  const layerHeights = new Map<number, number>();
+  let maxLayerHeight = 0;
   for (let l = 0; l < numLayers; l++) {
     const ids = layers.get(l) ?? [];
-    const layerHeight = ids.length * (NODE_HEIGHT + NODE_GAP) - NODE_GAP;
-    const startY =
-      PADDING +
-      (maxNodesInLayer * (NODE_HEIGHT + NODE_GAP) - NODE_GAP - layerHeight) / 2;
-
+    let h = 0;
     for (let i = 0; i < ids.length; i++) {
-      const x = PADDING + l * (NODE_WIDTH + LAYER_GAP);
-      const y = startY + i * (NODE_HEIGHT + NODE_GAP);
-      nodeMap.set(ids[i], { id: ids[i], x, y, layer: l });
+      h += isDummy(ids[i]) ? DUMMY_LANE_HEIGHT : NODE_HEIGHT;
+      if (i < ids.length - 1) {
+        h +=
+          isDummy(ids[i]) || isDummy(ids[i + 1])
+            ? DUMMY_LANE_GAP
+            : NODE_GAP;
+      }
     }
+    layerHeights.set(l, h);
+    maxLayerHeight = Math.max(maxLayerHeight, h);
+  }
+
+  const slotMap = new Map<string, NodeLayout>();
+  for (let l = 0; l < numLayers; l++) {
+    const ids = layers.get(l) ?? [];
+    let cursor =
+      PADDING + (maxLayerHeight - (layerHeights.get(l) ?? 0)) / 2;
+    const x = PADDING + l * (NODE_WIDTH + LAYER_GAP);
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      const dummy = isDummy(id);
+      const slotH = dummy ? DUMMY_LANE_HEIGHT : NODE_HEIGHT;
+      const y = dummy ? cursor + DUMMY_LANE_HEIGHT / 2 : cursor;
+      slotMap.set(id, { id, x, y, layer: l });
+      cursor += slotH;
+      if (i < ids.length - 1) {
+        cursor +=
+          dummy || isDummy(ids[i + 1]) ? DUMMY_LANE_GAP : NODE_GAP;
+      }
+    }
+  }
+
+  const nodeMap = new Map<string, NodeLayout>();
+  for (const task of tasks) {
+    const slot = slotMap.get(task.id);
+    if (slot) nodeMap.set(task.id, slot);
   }
 
   // --- Port assignment ---
@@ -217,65 +574,6 @@ export function computeDagLayout(
   }
 
   // --- Edge routing ---
-  // Collect occupied Y ranges per layer for avoidance
-  const layerNodeRanges = new Map<number, Array<{ top: number; bottom: number }>>();
-  for (let l = 0; l < numLayers; l++) {
-    const ids = layers.get(l) ?? [];
-    const ranges = ids.map((id) => {
-      const n = nodeMap.get(id)!;
-      return { top: n.y - 4, bottom: n.y + NODE_HEIGHT + 4 };
-    });
-    layerNodeRanges.set(l, ranges);
-  }
-
-  function buildEdgePath(
-    x1: number, y1: number, x2: number, y2: number,
-    fromLayer: number, toLayer: number,
-  ): string {
-    const layerSpan = toLayer - fromLayer;
-
-    if (layerSpan <= 1) {
-      const cx = (x1 + x2) / 2;
-      return `M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}`;
-    }
-
-    // For multi-layer edges, route through the gaps between layers
-    // to avoid crossing over intermediate nodes
-    const points: Array<{ x: number; y: number }> = [{ x: x1, y: y1 }];
-
-    for (let l = fromLayer + 1; l < toLayer; l++) {
-      const gapX = PADDING + l * (NODE_WIDTH + LAYER_GAP) - LAYER_GAP / 2;
-      const progress = (l - fromLayer) / layerSpan;
-      let idealY = y1 + (y2 - y1) * progress;
-
-      // Check if idealY passes through a node in this layer and nudge
-      const ranges = layerNodeRanges.get(l) ?? [];
-      for (const r of ranges) {
-        if (idealY >= r.top && idealY <= r.bottom) {
-          const distToTop = idealY - r.top;
-          const distToBottom = r.bottom - idealY;
-          idealY = distToTop < distToBottom ? r.top - 8 : r.bottom + 8;
-          break;
-        }
-      }
-
-      points.push({ x: gapX, y: idealY });
-    }
-
-    points.push({ x: x2, y: y2 });
-
-    // Build smooth cubic bezier spline through waypoints
-    let d = `M ${points[0].x} ${points[0].y}`;
-    for (let i = 0; i < points.length - 1; i++) {
-      const p0 = points[i];
-      const p1 = points[i + 1];
-      const tension = 0.4;
-      const dx = (p1.x - p0.x) * tension;
-      d += ` C ${p0.x + dx} ${p0.y}, ${p1.x - dx} ${p1.y}, ${p1.x} ${p1.y}`;
-    }
-    return d;
-  }
-
   const edges: EdgeLayout[] = [];
   for (const dep of uniqueDeps) {
     const from = nodeMap.get(dep.depends_on);
@@ -287,12 +585,30 @@ export function computeDagLayout(
     const x2 = to.x;
     const y2v = portY(dep.task_id, dep.depends_on, incoming);
 
+    const points: Array<{ x: number; y: number }> = [{ x: x1, y: y1v }];
+    const key = edgeKey(dep);
+    for (let l = from.layer + 1; l < to.layer; l++) {
+      const gapX = PADDING + l * (NODE_WIDTH + LAYER_GAP) - LAYER_GAP / 2;
+      const dummy = slotMap.get(dummyId(key, l));
+      if (dummy) {
+        points.push({ x: gapX, y: dummy.y });
+      } else {
+        const progress = (l - from.layer) / (to.layer - from.layer);
+        points.push({ x: gapX, y: y1v + (y2v - y1v) * progress });
+      }
+    }
+    points.push({ x: x2, y: y2v });
+
+    const mid = computeEdgeMidpoint(points);
     edges.push({
       from: dep.depends_on,
       to: dep.task_id,
       x1, y1: y1v, x2, y2: y2v,
-      path: buildEdgePath(x1, y1v, x2, y2v, from.layer, to.layer),
+      path: buildEdgePath(points),
       kind: dep.kind ?? "producer",
+      points,
+      midX: mid.x,
+      midY: mid.y,
     });
   }
 
@@ -300,10 +616,7 @@ export function computeDagLayout(
   const totalWidth =
     PADDING * 2 + numLayers * NODE_WIDTH + (numLayers - 1) * LAYER_GAP;
   const totalHeight =
-    PADDING * 2 +
-    maxNodesInLayer * (NODE_HEIGHT + NODE_GAP) -
-    NODE_GAP +
-    MENU_CLEARANCE;
+    PADDING * 2 + maxLayerHeight + MENU_CLEARANCE;
 
   return {
     nodes: tasks.map((t) => nodeMap.get(t.id)!).filter(Boolean),

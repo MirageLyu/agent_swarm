@@ -27,6 +27,8 @@ interface TaskNodeProps {
   selected?: boolean;
   onDrag?: (taskId: string, dx: number, dy: number) => void;
   viewportScale?: number;
+  /** 缩放到概览级时折叠次要信息，给标题和状态让位。 */
+  compact?: boolean;
   onElevate?: (taskId: string | null) => void;
   /** FR-05.7: 该 task 的累计花费（USD）。undefined / 0 时不渲染费用标签。 */
   costUsd?: number;
@@ -53,7 +55,7 @@ const STATUS_ICONS: Record<string, string> = {
   cancelled: "\u2014",
 };
 
-export function TaskNode({ task, layout, onEdit, onDelete, onSelect, selected, onDrag, viewportScale, onElevate, costUsd, agentName, onRequestRework, defectMarker }: TaskNodeProps) {
+export function TaskNode({ task, layout, onEdit, onDelete, onSelect, selected, onDrag, viewportScale, compact = false, onElevate, costUsd, agentName, onRequestRework, defectMarker }: TaskNodeProps) {
   const { t } = useTranslation("mission");
   const [menuOpen, setMenuOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -241,24 +243,29 @@ export function TaskNode({ task, layout, onEdit, onDelete, onSelect, selected, o
               !{defectMarker.openCount > 1 ? defectMarker.openCount : ""}
             </span>
           )}
-          <button
-            className={styles.menuTrigger}
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setMenuOpen((v) => {
-                const next = !v;
-                if (next) onElevate?.(task.id);
-                else onElevate?.(null);
-                return next;
-              });
-              cancelTooltipClose();
-              setTooltipAnchor(null);
-            }}
-          >
-            ⋯
-          </button>
+          {!compact && (
+            <button
+              className={styles.menuTrigger}
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenuOpen((v) => {
+                  const next = !v;
+                  if (next) onElevate?.(task.id);
+                  else onElevate?.(null);
+                  return next;
+                });
+                cancelTooltipClose();
+                setTooltipAnchor(null);
+              }}
+            >
+              ⋯
+            </button>
+          )}
         </div>
+        {!compact && (
         <div className={styles.meta}>
           <RoleBadge role={task.role} compact />
           <span
@@ -298,9 +305,15 @@ export function TaskNode({ task, layout, onEdit, onDelete, onSelect, selected, o
             )}
           </div>
         </div>
+        )}
 
         {menuOpen && (
-          <div className={styles.menu} ref={menuRef}>
+          <div
+            className={styles.menu}
+            ref={menuRef}
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => e.stopPropagation()}
+          >
             <button
               className={styles.menuItem}
               onClick={(e) => {

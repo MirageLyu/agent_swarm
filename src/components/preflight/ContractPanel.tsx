@@ -35,7 +35,7 @@ export function ContractPanel({
   const canSign = scopeCount > 0 && !readOnly && !signing;
 
   return (
-    <div className={styles.panel}>
+    <div className={styles.panel} data-component="ContractPanel">
       <div className={styles.header}>
         <div className={styles.title}>{t("missionContract")}</div>
         <div className={styles.subtitle}>

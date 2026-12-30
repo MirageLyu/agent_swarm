@@ -18,8 +18,8 @@ Top MCP Servers:
 ## Your Setup Checklist
 
 ### Codebases
-- [ ] agent_swarm — github.com/miragelyu/agent_swarm
-- [ ] Miragenty — /Volumes/T7/Miragenty
+- [ ] agent_swarm — github.com/miragelyu/AgentSwarm
+- [ ] AgentSwarm — /Volumes/T7/AgentSwarm
 - [ ] inner — /Volumes/T7/inner
 - [ ] open_source — /Volumes/T7/open_source
 - [ ] swarm_tests — /Volumes/T7/swarm_tests

@@ -156,7 +156,7 @@ for (const phrase of ['handoff', 'handoff-project', 'transfer-context', 'handoff
 assertMatches(docs, /Handoff 是当前任务\/session 状态，不替代/i, 'docs boundary');
 assertNoSecrets(docs, 'docs');
 
-const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'miragenty-handoff-check-'));
+const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'agent_swarm-handoff-check-'));
 try {
   const focus = '继续实现 Matt Pocock /handoff baseline';
   const generatedPath = path.join(tmpRoot, 'handoff-20260629-120000-matt-pocock-baseline.md');

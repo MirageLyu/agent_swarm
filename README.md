@@ -1,7 +1,7 @@
-# Miragenty
+# CodeAgentCLI Desktop
 
-> **Harness-driven multi-agent code generation workbench.**
-> Tauri + React + Rust desktop app that orchestrates a swarm of LLM coding agents on isolated git worktrees, mediated by a quality harness (pre-flight contract → planner → multi-agent execution → evaluator → mission report).
+> **Thread-first coding agent workspace with a Mission swarm mode.**
+> Formerly AgentSwarm. Tauri + React + Rust desktop app built on the CodeAgentCLI ACP harness: each project keeps a persistent single-agent Thread, and work that needs orchestration is promoted to a bounded Mission (pre-flight contract → planner → multi-agent execution on git worktrees → evaluator → frontier merge → delivery/report) that hands results back to the same Thread.
 
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 [![Status: Pre-MVP](https://img.shields.io/badge/status-pre--MVP-orange)](docs/requirements/00-module-overview.md)
@@ -12,31 +12,32 @@
 
 ## What it actually does
 
-Most "AI swarm" tools are about parallelism. Miragenty's bet is that **parallelism is commoditised, but trustworthy hand-off is not**. The whole product is one quality loop:
+The default mode is a **Thread**: one repository-scoped, persistent ACP session where you work with a single coding agent exactly like a desktop chat. When a task outgrows a chat, **Promote to Mission** (or start one from the Mission Composer) opens a **Mission** — a bounded orchestrated run with its own pre-flight, contract, DAG, worktree-isolated agents, evaluator, merge, and report. When the Mission reaches a terminal state, a structured **handoff artifact** is written back to the originating Thread and the UI returns you there with the result card on the timeline.
 
 ```
-Pre-flight chat                  → signed Contract (scope/constraints/exclusions/assumptions)
-   ↓
-Planner Agent (DAG + skills)     → tasks with explicit roles & artifacts
-   ↓
-Multi-Agent execution            → each agent on its own git worktree
-   ↓                                (with live activity stream + cost tracking
-   ↓                                 + approval queue for destructive ops)
-Evaluator Agent                  → line-level annotations + auto-fix
-   ↓
-Frontier merge                   → DAG-aware merge into main (3-layer conflict resolver)
-   ↓
-Mission Report                   → executive summary + decisions + contract diff + markdown export
-   ↓
-Follow-up chat                   → quick fixes or escalate to a child mission
+Thread (persistent ACP session)                Mission (bounded expansion)
+  single coding agent                            Pre-flight chat → signed Contract
+  streaming text / reasoning / tools               ↓
+  inline approvals + session resume              Planner (DAG + skills)
+  ↑                                                ↓
+  │                                            Multi-agent execution on worktrees
+  │                                              (+ activity stream, cost, approvals)
+  │                                                ↓
+  └──── handoff artifact + result card ────    Evaluator → Frontier merge → Delivery/Report
+                                                   ↓
+                                               Follow-up: quick fix in Thread, or escalate to child Mission
 ```
 
-You stay in the loop at the **decisions** that matter (signing the Contract, approving destructive tools, reviewing the report) and out of the loop for everything else.
+You stay in the loop at the **decisions** that matter (signing the Contract, approving destructive tools, confirming follow-ups, reviewing the report) and out of the loop for everything else.
 
 ## Feature status
 
 | Module | Status | What it is |
 |---|---|---|
+| Thread-first desktop shell | ✅ | Project switcher, Thread list, persistent ACP session, streaming timeline, inline approvals, session resume |
+| Mission workspace | ✅ | Composer / Promote to Mission, staged Draft → Preflight → DAG → Running → Review → Delivery/Report |
+| Handoff & follow-up | ✅ | Handoff artifact schema v1 returns results to the origin Thread; unified escalation approval; child Mission proposals |
+| Rename & data migration | ✅ | New identifier `com.codeagentcli.desktop`; legacy `com.agentswarm.app` / `com.miragenty.app` data copied on first launch |
 | FM-01 Mission Planning & DAG | ✅ | Planner Agent decomposes mission into tasks; DAG canvas with edit/zoom |
 | FM-02 Multi-Agent Orchestration | ✅ | Scheduler + worktree isolation + concurrency limits |
 | FM-03 Execution Hardening | ✅ | Checkpoint persistence + schema validation + agent cancel |
@@ -73,8 +74,8 @@ You stay in the loop at the **decisions** that matter (signing the Contract, app
 ### From source
 
 ```bash
-git clone https://github.com/miragelyu/Miragenty
-cd Miragenty
+git clone https://github.com/miragelyu/AgentSwarm
+cd AgentSwarm   # repository name; the app is now CodeAgentCLI Desktop
 pnpm install
 pnpm tauri dev          # development mode with HMR
 pnpm tauri build        # produces a signed-installable bundle in src-tauri/target/release/bundle/
@@ -83,6 +84,8 @@ pnpm tauri build        # produces a signed-installable bundle in src-tauri/targ
 The first build downloads Tauri's CLI bundle and compiles the full Rust dependency tree — expect 5-10 minutes on a clean machine.
 
 > ❗ If `pnpm install` hangs on Mainland China networks, see [.cursor/rules/npm-network.mdc](.cursor/rules/npm-network.mdc) for proxy & SSL workarounds.
+>
+> 📦 Release signing, updater setup, bundle artifacts, and legacy data migration are documented in [docs/release/README.md](docs/release/README.md).
 
 ---
 
@@ -97,33 +100,34 @@ Open **Settings → API Keys** and paste a key for either:
 
 Set the **default model** in the same panel. The Approval Queue policy and budget defaults are also editable here.
 
-> 🔒 Keys are stored in plaintext in `~/Library/Application Support/com.miragenty.app/config.json` (macOS) / `%APPDATA%/com.miragenty.app/` (Windows). They never leave your machine.
+> 🔒 Keys are stored in plaintext in `~/Library/Application Support/com.codeagentcli.desktop/config.json` (macOS) / `%APPDATA%/com.codeagentcli.desktop/` (Windows). They never leave your machine. On first launch, data from the legacy identifiers `com.agentswarm.app` and `com.miragenty.app` is copied into the new directory without overwriting existing files.
 
-### 2. Create a Mission
+### 2. Open a repository and stay in the Thread
 
-1. **Missions** view → **+ New Mission**
-2. Type a one-paragraph description (you can iterate via Pre-flight)
-3. Choose a workspace directory:
-   - **Existing git repo**: Miragenty operates on it directly
-   - **Empty directory**: Miragenty runs `git init` for you and treats it as a fresh project
-4. (Optional) **Pre-flight chat** to clarify scope, constraints, exclusions, and assumptions. The contract is signed and persisted.
-5. **Plan Mission** — the Planner Agent decomposes into a task DAG with roles + artifacts.
-6. **Start Mission** — agents claim ready tasks, execute on worktrees, and stream activity to the Workspace view.
+1. Use the title-bar project switcher → **Open repository…** and pick a git repository (an empty directory is initialized for you).
+2. A default user Thread opens. Send a message; the single coding agent runs on your persistent ACP session and streams text, reasoning, tool calls, and inline approval cards.
+3. Use the composer to ask quick questions, make small edits, or resume the session after a restart.
 
-### 3. Watch the Approval Queue
+### 3. Promote to Mission when the task needs orchestration
 
-The bell icon in the title bar lights up when an agent requests approval (writing to a protected path, running a destructive shell command, hitting a budget threshold, or escalating to a child mission). You can configure protected paths and the budget warn ratio in **Settings → Approval Policy**.
+1. In the Thread header choose **Promote to Mission**, or open **Missions → + New Mission** (the Composer). The Composer creates a dedicated Mission Thread so results still have a home.
+2. The Mission workspace walks through **Draft → Pre-flight → Contract → DAG → Running → Review → Delivery → Report**.
+3. During Pre-flight, clarify scope, constraints, exclusions, and assumptions; the contract is signed and persisted.
+4. **Plan Mission** turns the contract into a task DAG with roles + artifacts; **Start Mission** dispatches agents onto isolated git worktrees.
+5. While a Mission is active, messages sent in the originating Thread are routed to the Mission as control-plane notes.
 
-### 4. Read the Mission Report
+### 4. Watch the Approval Queue
 
-When all tasks finish, the **Mission Delivery Panel** shows commits + artifacts + a "View Full Report" button. The report has executive summary, architecture decisions (with agree/disagree voting), evaluator review summary, task matrix, cost breakdown, known limitations, and an optional Contract compare overlay. Export to Markdown for archiving.
+The bell icon in the title bar lights up when an agent requests approval (writing to a protected path, running a destructive shell command, hitting a budget threshold, or escalating to a child mission). Thread inline approval cards and the global Approval Center resolve the same approval record; approving an escalation creates the child Mission, and rejecting it switches follow-up chat to direct edits. You can configure protected paths and the budget warn ratio in **Settings → Approval Policy**.
 
-### 5. Follow up
+### 5. Return to the Thread and follow up
 
-The follow-up chat at the bottom of the Mission view lets you:
-- Ask quick clarifying questions about what was built
-- Request a small fix (the chat agent can write/commit directly with your approval)
-- Escalate to a child mission with inherited context
+When the Mission completes or fails, a handoff artifact (summary, outcome, changed files/commits, verification, limitations, cost, context digest) is persisted to the originating Thread, the timeline shows a result card, and the UI can return you to that Thread automatically. Use the Thread to:
+- ask quick clarifying questions about what was built
+- request a small fix directly from the single agent
+- propose a follow-up child Mission when the change is larger
+
+The full Mission **Delivery Panel** and **Mission Report** remain available from the result card when you need commits, artifacts, architecture decisions, evaluator review, cost breakdown, or a Markdown export.
 
 > 📋 For a step-by-step verification of every workflow, see [docs/e2e-checklist.md](docs/e2e-checklist.md). Run this before tagging any release.
 
@@ -134,15 +138,16 @@ The follow-up chat at the bottom of the Mission view lets you:
 ```
 ┌──────────────────── Tauri main process (Rust) ────────────────────┐
 │                                                                    │
-│   commands/   ← IPC layer (≈ 86 commands)                          │
-│   agent/      ← AgentEngine, Planner, Evaluator, Scheduler,        │
-│                 Approval coordinator + gate, Report generator      │
+│   commands/   ← IPC layer (Thread, Mission, Approval, Chat, …)     │
+│   harness/    ← Unified CodeAgentCLI ACP harness kernel            │
+│   agent/      ← Thread session, Handoff, Planner, Evaluator,       │
+│                 Scheduler, Approval coordinator, Report generator  │
 │   git/        ← WorktreeManager (frontier merge, 3-layer conflict) │
 │   tools/      ← Built-in tools (read_file, write_file, edit_file,  │
 │                 grep, glob, list_files, shell_exec, fetch_url,     │
 │                 publish_artifact, todo_write, …)                   │
 │   llm/        ← Provider abstraction (Anthropic + OpenAI-compat)   │
-│   db/         ← SQLite + 39 migrations                             │
+│   db/         ← SQLite migrations (projects/threads/missions/…)    │
 │                                                                    │
 └────────────────────────────┬───────────────────────────────────────┘
                              │ Tauri IPC (commands + events)
@@ -151,7 +156,7 @@ The follow-up chat at the bottom of the Mission view lets you:
 │   React 19 + TypeScript + Vite                                     │
 │   Zustand for state, Monaco for diff, Radix for primitives         │
 │                                                                    │
-│   Views: Missions / Preflight / Workspace / Agents / Review /      │
+│   Views: Thread / Missions / MissionWorkspace / Review /           │
 │          Report / Insights / Settings                              │
 │                                                                    │
 └────────────────────────────────────────────────────────────────────┘
@@ -184,7 +189,7 @@ pnpm tauri build            # creates installer in src-tauri/target/release/bund
 ### Project layout
 
 ```
-miragenty/
+agent_swarm/
 ├─ src/                       React + TS frontend
 │  ├─ views/                  Top-level routes (Missions, Workspace, Report, ...)
 │  ├─ components/             Reusable UI (mission, agent, report, approval, ...)
@@ -205,7 +210,7 @@ miragenty/
 
 ### Internationalisation
 
-Miragenty ships with **English** and **Simplified Chinese**, hot-swappable from
+CodeAgentCLI Desktop ships with **English** and **Simplified Chinese**, hot-swappable from
 **Settings → Language**. The system is built on `react-i18next` and follows a
 small set of conventions that contributors should respect:
 
@@ -244,7 +249,7 @@ The full design rationale lives in the JSDoc at the top of
 ### Reporting bugs
 
 1. **Settings → Export Diagnostics** to dump recent backend logs + IPC traces (sensitive fields redacted)
-2. Open a [GitHub issue](https://github.com/miragelyu/Miragenty/issues/new) with:
+2. Open a [GitHub issue](https://github.com/miragelyu/AgentSwarm/issues/new) with:
    - what you were doing
    - what you expected
    - what happened

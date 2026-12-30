@@ -1,0 +1,155 @@
+{
+  "schema_version": 1,
+  "artifact_id": "hd_01J9Z8V4Q1T3M2X7C5K4",
+  "created_at": "2026-12-29T10:42:11Z",
+  "mission": {
+    "id": "msn_01J9Z0A1B2C3",
+    "title": "Add CSV export to the reporting module",
+    "status": "completed"
+  },
+  "origin_thread_id": "thr_01J9Y9X8W7V6",
+  "parent_mission_id": null,
+  "summary": "Implemented CSV export for the reporting module with a streaming writer, added unit and integration tests, and updated the CLI docs. All 41 tests pass and changes are merged to main.",
+  "outcome": "success",
+  "error_summary": null,
+  "contract": {
+    "signed": true,
+    "signed_at": "2026-12-29T09:10:00Z",
+    "budget_usd": 8.0,
+    "quality_threshold": 0.75,
+    "max_duration_hours": 2.0,
+    "scope_summary": [
+      "Add CSV export endpoint and CLI flag",
+      "Support RFC 4180 escaping",
+      "Add tests and docs"
+    ],
+    "constraints_summary": [
+      "Do not change existing JSON export behavior"
+    ],
+    "exclusions_summary": ["No Excel/xlsx export"],
+    "assumptions_summary": ["Python 3.11+ runtime"]
+  },
+  "deliverables": [
+    {
+      "id": "csv-exporter",
+      "title": "CSV export implementation",
+      "summary": "Streaming CSV writer and export endpoint wired to the report view.",
+      "kind": "code_module",
+      "path": "src/reporting/csv_export.py",
+      "source": "agent",
+      "primary": true
+    },
+    {
+      "id": "docs",
+      "title": "CLI documentation update",
+      "summary": "Documented the new --format csv flag.",
+      "kind": "docs",
+      "path": "docs/reporting.md",
+      "source": "agent",
+      "primary": false
+    }
+  ],
+  "how_to_use": [
+    {
+      "title": "CLI",
+      "detail": "Run `report --format csv --output report.csv`."
+    },
+    {
+      "title": "Python API",
+      "detail": "Call `reporting.csv_export.write_csv(report, stream)`."
+    }
+  ],
+  "changes": {
+    "repo_path": "/Users/miragelyu/agent_swarm-workspaces/reporting-csv",
+    "base_branch": "main",
+    "target_branch": "main",
+    "merge_status": "merged",
+    "merged_at": "2026-12-29T10:41:00Z",
+    "conflict_files": [],
+    "files": [
+      {
+        "path": "src/reporting/csv_export.py",
+        "change_type": "added",
+        "additions": 142,
+        "deletions": 0
+      },
+      {
+        "path": "src/reporting/cli.py",
+        "change_type": "modified",
+        "additions": 18,
+        "deletions": 3
+      },
+      {
+        "path": "tests/test_csv_export.py",
+        "change_type": "added",
+        "additions": 96,
+        "deletions": 0
+      },
+      {
+        "path": "docs/reporting.md",
+        "change_type": "modified",
+        "additions": 22,
+        "deletions": 0
+      }
+    ],
+    "commits": [
+      {
+        "sha": "a1b2c3d",
+        "message": "feat(reporting): add streaming CSV export"
+      },
+      {
+        "sha": "e4f5a6b",
+        "message": "test(reporting): cover CSV escaping and streaming"
+      }
+    ]
+  },
+  "verification": [
+    {
+      "name": "unit + integration tests",
+      "command": "pytest -q",
+      "status": "passed",
+      "output_excerpt": "41 passed in 3.12s"
+    },
+    {
+      "name": "lint",
+      "command": "ruff check .",
+      "status": "passed"
+    }
+  ],
+  "known_limitations": [
+    "CSV output is UTF-8 without BOM; Excel may require the user to import with UTF-8 encoding.",
+    "Very large reports stream to the response but still buffer row objects in memory."
+  ],
+  "open_defects": [],
+  "artifacts": {
+    "delivery_id": "msn_01J9Z0A1B2C3",
+    "report_id": "rpt_01J9Z8V4Q1",
+    "contract_id": "ctr_01J9Z0A1B2C3",
+    "diff_ref": "msn_01J9Z0A1B2C3:diff",
+    "task_graph": {
+      "mission_id": "msn_01J9Z0A1B2C3"
+    }
+  },
+  "cost": {
+    "total_cost_usd": 3.42,
+    "total_tokens": 184300,
+    "duration_seconds": 3050,
+    "agents_count": 4,
+    "tasks_total": 4,
+    "tasks_completed": 4,
+    "tasks_failed": 0,
+    "rework_waves_used": 1,
+    "rework_waves_max": 3
+  },
+  "context_digest": "Mission \"Add CSV export to the reporting module\" completed successfully (4/4 tasks, merged to main). Key changes: added src/reporting/csv_export.py (streaming writer, RFC 4180 escaping), wired --format csv into src/reporting/cli.py, added tests/test_csv_export.py and updated docs/reporting.md. Verification: pytest -q -> 41 passed; ruff check -> passed. Known limitations: UTF-8 without BOM; large reports buffer row objects in memory. No open defects. Full delivery/report available via mission artifacts. Continue with follow-up edits or questions in this thread.",
+  "suggested_next_actions": [
+    "Add an xlsx exporter if users need it",
+    "Benchmark export on a 1M-row report"
+  ],
+  "injection": {
+    "mode": "auto",
+    "message_id": "tmsg_01J9Z8V5R2",
+    "char_count": 512,
+    "injected_at": "2026-12-29T10:42:12Z"
+  }
+}

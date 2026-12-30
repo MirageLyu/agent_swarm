@@ -270,7 +270,7 @@ pub mod preflight_perf;
 Run:
 
 ```bash
-cd /Volumes/T7/Miragenty/src-tauri && cargo test preflight_perf --lib
+cd /Volumes/T7/AgentSwarm/src-tauri && cargo test preflight_perf --lib
 ```
 
 Expected: tests containing `llm_timing_serializes_missing_ttft_without_field` and `turn_summary_aggregates_tokens_tools_and_continuations` pass.
@@ -278,7 +278,7 @@ Expected: tests containing `llm_timing_serializes_missing_ttft_without_field` an
 - [ ] **Step 3: Commit Task 1**
 
 ```bash
-cd /Volumes/T7/Miragenty
+cd /Volumes/T7/AgentSwarm
 git add src-tauri/src/agent/mod.rs src-tauri/src/agent/preflight_perf.rs
 git commit -m "feat(preflight): add latency timing model"
 ```
@@ -434,7 +434,7 @@ This variable is used in Task 3.
 Run:
 
 ```bash
-cd /Volumes/T7/Miragenty/src-tauri && cargo test preflight_perf --lib
+cd /Volumes/T7/AgentSwarm/src-tauri && cargo test preflight_perf --lib
 ```
 
 Expected: the `preflight_perf` tests still pass and the crate compiles with the new `preflight_chat` return type.
@@ -442,7 +442,7 @@ Expected: the `preflight_perf` tests still pass and the crate compiles with the 
 - [ ] **Step 6: Commit Task 2**
 
 ```bash
-cd /Volumes/T7/Miragenty
+cd /Volumes/T7/AgentSwarm
 git add src-tauri/src/agent/planner.rs src-tauri/src/commands/preflight.rs
 git commit -m "feat(preflight): measure llm response timing"
 ```
@@ -572,7 +572,7 @@ mod preflight_perf_payload_tests {
 Run:
 
 ```bash
-cd /Volumes/T7/Miragenty/src-tauri && cargo test preflight_perf_payload_tests --lib
+cd /Volumes/T7/AgentSwarm/src-tauri && cargo test preflight_perf_payload_tests --lib
 ```
 
 Expected: both `done_payload_omits_perf_when_unavailable` and `done_payload_includes_perf_when_available` pass.
@@ -744,7 +744,7 @@ Do not add perf to the existing `error` event payload in Phase 1; keep frontend 
 Search:
 
 ```bash
-cd /Volumes/T7/Miragenty && rg -n "emit_done_with_belief_state" src-tauri/src/commands/preflight.rs
+cd /Volumes/T7/AgentSwarm && rg -n "emit_done_with_belief_state" src-tauri/src/commands/preflight.rs
 ```
 
 Every call must now pass `Some(&perf_summary)` or `None`. The function definition itself is one match; all call sites should compile.
@@ -754,7 +754,7 @@ Every call must now pass `Some(&perf_summary)` or `None`. The function definitio
 Run:
 
 ```bash
-cd /Volumes/T7/Miragenty/src-tauri && cargo test preflight_perf --lib && cargo test preflight_perf_payload_tests --lib
+cd /Volumes/T7/AgentSwarm/src-tauri && cargo test preflight_perf --lib && cargo test preflight_perf_payload_tests --lib
 ```
 
 Expected: all perf model and payload tests pass.
@@ -762,7 +762,7 @@ Expected: all perf model and payload tests pass.
 - [ ] **Step 11: Commit Task 3**
 
 ```bash
-cd /Volumes/T7/Miragenty
+cd /Volumes/T7/AgentSwarm
 git add src-tauri/src/commands/preflight.rs src-tauri/src/agent/preflight_perf.rs
 git commit -m "feat(preflight): report turn latency summary"
 ```
@@ -950,7 +950,7 @@ describe("preflight perf helpers", () => {
 Run:
 
 ```bash
-cd /Volumes/T7/Miragenty && pnpm test -- src/utils/preflight-perf.test.ts
+cd /Volumes/T7/AgentSwarm && pnpm test -- src/utils/preflight-perf.test.ts
 ```
 
 Expected: all three `preflight perf helpers` tests pass.
@@ -958,7 +958,7 @@ Expected: all three `preflight perf helpers` tests pass.
 - [ ] **Step 5: Commit Task 4**
 
 ```bash
-cd /Volumes/T7/Miragenty
+cd /Volumes/T7/AgentSwarm
 git add src/ipc/commands.ts src/utils/preflight-perf.ts src/utils/preflight-perf.test.ts
 git commit -m "feat(preflight): add frontend latency helpers"
 ```
@@ -1126,7 +1126,7 @@ to:
 Run:
 
 ```bash
-cd /Volumes/T7/Miragenty && pnpm test -- src/utils/preflight-perf.test.ts && pnpm build
+cd /Volumes/T7/AgentSwarm && pnpm test -- src/utils/preflight-perf.test.ts && pnpm build
 ```
 
 Expected:
@@ -1137,7 +1137,7 @@ Expected:
 - [ ] **Step 5: Commit Task 5**
 
 ```bash
-cd /Volumes/T7/Miragenty
+cd /Volumes/T7/AgentSwarm
 git add src/views/PreflightView.tsx
 git commit -m "feat(preflight): log user-visible latency"
 ```
@@ -1153,7 +1153,7 @@ git commit -m "feat(preflight): log user-visible latency"
 - [ ] **Step 1: Run focused backend tests**
 
 ```bash
-cd /Volumes/T7/Miragenty/src-tauri && cargo test preflight_perf --lib && cargo test preflight_perf_payload_tests --lib
+cd /Volumes/T7/AgentSwarm/src-tauri && cargo test preflight_perf --lib && cargo test preflight_perf_payload_tests --lib
 ```
 
 Expected: all focused backend tests pass.
@@ -1161,7 +1161,7 @@ Expected: all focused backend tests pass.
 - [ ] **Step 2: Run focused frontend tests**
 
 ```bash
-cd /Volumes/T7/Miragenty && pnpm test -- src/utils/preflight-perf.test.ts
+cd /Volumes/T7/AgentSwarm && pnpm test -- src/utils/preflight-perf.test.ts
 ```
 
 Expected: all frontend helper tests pass.
@@ -1169,7 +1169,7 @@ Expected: all frontend helper tests pass.
 - [ ] **Step 3: Run broader build checks**
 
 ```bash
-cd /Volumes/T7/Miragenty && pnpm build
+cd /Volumes/T7/AgentSwarm && pnpm build
 ```
 
 Expected: TypeScript and Vite build complete successfully.
@@ -1177,7 +1177,7 @@ Expected: TypeScript and Vite build complete successfully.
 Then run:
 
 ```bash
-cd /Volumes/T7/Miragenty/src-tauri && cargo test --lib
+cd /Volumes/T7/AgentSwarm/src-tauri && cargo test --lib
 ```
 
 Expected: Rust library tests pass. If unrelated pre-existing tests fail, capture the failing test names and output in the task notes instead of hiding the failure.
@@ -1187,7 +1187,7 @@ Expected: Rust library tests pass. If unrelated pre-existing tests fail, capture
 Run the app in development mode:
 
 ```bash
-cd /Volumes/T7/Miragenty && pnpm tauri dev
+cd /Volumes/T7/AgentSwarm && pnpm tauri dev
 ```
 
 Manual checks:
@@ -1206,7 +1206,7 @@ Manual checks:
 Run:
 
 ```bash
-cd /Volumes/T7/Miragenty && rg -n "preflight_perf|PreflightPerf|agent_events|benchmark_metric_snapshots|CREATE TABLE.*preflight" src-tauri/src src
+cd /Volumes/T7/AgentSwarm && rg -n "preflight_perf|PreflightPerf|agent_events|benchmark_metric_snapshots|CREATE TABLE.*preflight" src-tauri/src src
 ```
 
 Expected:
@@ -1221,7 +1221,7 @@ Expected:
 If Task 6 required code fixes, commit them:
 
 ```bash
-cd /Volumes/T7/Miragenty
+cd /Volumes/T7/AgentSwarm
 git add <fixed-files>
 git commit -m "fix(preflight): stabilize latency instrumentation"
 ```

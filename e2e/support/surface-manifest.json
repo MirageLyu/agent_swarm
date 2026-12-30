@@ -1,0 +1,698 @@
+{
+  "approval-drawer": {
+    "coveredBy": [
+      "e2e/thread.spec.ts"
+    ],
+    "controls": [
+      "Titlebar :: button:关闭",
+      "Titlebar :: button:批准",
+      "Titlebar :: button:拒绝"
+    ]
+  },
+  "approval-reject-dialog": {
+    "coveredBy": [
+      "e2e/thread.spec.ts"
+    ],
+    "controls": [
+      "RejectDialog :: button:取消",
+      "RejectDialog :: button:拒绝",
+      "RejectDialog :: textarea:原因 / 给 Agent 的提示（可选）"
+    ]
+  },
+  "command-palette": {
+    "coveredBy": [
+      "e2e/shell.spec.ts"
+    ],
+    "controls": [
+      "CommandPalette :: input[text]:搜索命令…",
+      "CommandPalette :: option:▦切换到 工作区",
+      "CommandPalette :: option:◉切换到 对话",
+      "CommandPalette :: option:◎切换到 任务",
+      "CommandPalette :: option:◐切换主题⌘⇧T",
+      "CommandPalette :: option:◔切换到 洞察",
+      "CommandPalette :: option:⚙切换到 设置",
+      "CommandPalette :: option:✚新建对话⌘N",
+      "CommandPalette :: option:🍞发送提示⌘B",
+      "CommandPalette :: option:🚀新建任务"
+    ]
+  },
+  "insights": {
+    "coveredBy": [
+      "e2e/insights.spec.ts"
+    ],
+    "controls": [
+      "InsightsView :: button:刷新",
+      "InsightsView :: button:添加 OAuth 登录"
+    ]
+  },
+  "mission-composer": {
+    "coveredBy": [
+      "e2e/shell.spec.ts",
+      "e2e/mission-workspace.spec.ts"
+    ],
+    "controls": [
+      "MissionComposer :: button:创建 Mission",
+      "MissionComposer :: button:取消",
+      "MissionComposer :: input[radio]:从零开始",
+      "MissionComposer :: input[radio]:当前项目：agent_swarm/tmp/agent_swarm",
+      "MissionComposer :: input[radio]:选择其他目录…",
+      "MissionComposer :: textarea:Mission 描述"
+    ]
+  },
+  "mission-contract": {
+    "coveredBy": [
+      "e2e/mission-preflight.spec.ts"
+    ],
+    "controls": [
+      "ContractPanel :: button:▶决策时间线1",
+      "ContractPanel :: button:✓签署合同并启动 Swarm",
+      "ContractPanel :: input[text]:input",
+      "MissionWorkspace :: button:1草稿",
+      "MissionWorkspace :: button:2澄清",
+      "MissionWorkspace :: button:3合同",
+      "MissionWorkspace :: button:4DAG",
+      "MissionWorkspace :: button:5执行",
+      "MissionWorkspace :: button:6评审",
+      "MissionWorkspace :: button:7交付",
+      "MissionWorkspace :: button:8报告",
+      "MissionWorkspace :: button:A需要 refresh token",
+      "MissionWorkspace :: button:B暂不需要",
+      "MissionWorkspace :: button:删除",
+      "MissionWorkspace :: button:发送",
+      "MissionWorkspace :: button:场景走查",
+      "MissionWorkspace :: button:导出",
+      "MissionWorkspace :: button:风险标记",
+      "MissionWorkspace :: button:魔鬼代言人",
+      "MissionWorkspace :: input[text]:输入回复，或点击选项…",
+      "MissionWorkspace :: summary:▶已完成思考"
+    ]
+  },
+  "mission-dag": {
+    "coveredBy": [
+      "e2e/mission-dag.spec.ts"
+    ],
+    "controls": [
+      "DefectPanel :: button:›返工投诉",
+      "DefectPanel :: button:否决",
+      "DefectPanel :: button:实现 OAuth provider",
+      "DefectPanel :: button:显示已处理",
+      "DefectPanel :: button:查看证据",
+      "MissionDagStage :: button:+",
+      "MissionDagStage :: button:+ 添加任务",
+      "MissionDagStage :: button:−",
+      "MissionDagStage :: button:⊞",
+      "MissionDagStage :: button:启动任务",
+      "TaskDetailPanel :: button:›"
+    ]
+  },
+  "mission-dag-add-dialog": {
+    "coveredBy": [
+      "e2e/mission-dag.spec.ts"
+    ],
+    "controls": [
+      "TaskEditDialog :: button:中",
+      "TaskEditDialog :: button:低",
+      "TaskEditDialog :: button:取消",
+      "TaskEditDialog :: button:添加",
+      "TaskEditDialog :: button:高",
+      "TaskEditDialog :: input[checkbox]:实现 OAuth provider",
+      "TaskEditDialog :: input[checkbox]:补充登录测试",
+      "TaskEditDialog :: input[text]:input",
+      "TaskEditDialog :: textarea:textarea"
+    ]
+  },
+  "mission-dag-edit-dialog": {
+    "coveredBy": [
+      "e2e/mission-dag.spec.ts"
+    ],
+    "controls": [
+      "TaskEditDialog :: button:保存",
+      "TaskEditDialog :: button:取消",
+      "TaskEditDialog :: input[checkbox]:补充登录测试",
+      "TaskEditDialog :: input[text]:input",
+      "TaskEditDialog :: textarea:textarea"
+    ]
+  },
+  "mission-dag-node-menu": {
+    "coveredBy": [
+      "e2e/mission-dag.spec.ts"
+    ],
+    "controls": [
+      "DefectPanel :: button:›返工投诉",
+      "DefectPanel :: button:否决",
+      "DefectPanel :: button:实现 OAuth provider",
+      "DefectPanel :: button:显示已处理",
+      "DefectPanel :: button:查看证据",
+      "MissionDagStage :: button:+",
+      "MissionDagStage :: button:+ 添加任务",
+      "MissionDagStage :: button:−",
+      "MissionDagStage :: button:⊞",
+      "MissionDagStage :: button:删除",
+      "MissionDagStage :: button:启动任务",
+      "MissionDagStage :: button:编辑",
+      "TaskDetailPanel :: button:›"
+    ]
+  },
+  "mission-dag-rework-request-dialog": {
+    "coveredBy": [
+      "e2e/mission-dag.spec.ts"
+    ],
+    "controls": [
+      "ReworkRequestDialog :: button:取消",
+      "ReworkRequestDialog :: button:提交返工请求",
+      "ReworkRequestDialog :: input[radio]:严重",
+      "ReworkRequestDialog :: input[radio]:轻微",
+      "ReworkRequestDialog :: input[radio]:阻塞",
+      "ReworkRequestDialog :: textarea:哪里不对",
+      "ReworkRequestDialog :: textarea:证据（选填）"
+    ]
+  },
+  "mission-dag-start-dialog": {
+    "coveredBy": [
+      "e2e/mission-dag.spec.ts"
+    ],
+    "controls": [
+      "StartMissionDialog :: button:取消",
+      "StartMissionDialog :: button:启动",
+      "StartMissionDialog :: button:浏览",
+      "StartMissionDialog :: input[text]:~/agent_swarm-workspaces/..."
+    ]
+  },
+  "mission-dag-task-selected": {
+    "coveredBy": [
+      "e2e/mission-dag.spec.ts"
+    ],
+    "controls": [
+      "DefectPanel :: button:›返工投诉",
+      "DefectPanel :: button:否决",
+      "DefectPanel :: button:实现 OAuth provider",
+      "DefectPanel :: button:显示已处理",
+      "DefectPanel :: button:查看证据",
+      "MissionDagStage :: button:+",
+      "MissionDagStage :: button:+ 添加任务",
+      "MissionDagStage :: button:−",
+      "MissionDagStage :: button:⊞",
+      "MissionDagStage :: button:启动任务",
+      "MissionWorkspace :: button:1草稿",
+      "MissionWorkspace :: button:2澄清",
+      "MissionWorkspace :: button:3合同",
+      "MissionWorkspace :: button:4DAG",
+      "MissionWorkspace :: button:5执行",
+      "MissionWorkspace :: button:6评审",
+      "MissionWorkspace :: button:7交付",
+      "MissionWorkspace :: button:8报告",
+      "MissionWorkspace :: button:删除",
+      "MissionWorkspace :: button:导出",
+      "TaskDetailPanel :: button:×",
+      "TaskDetailPanel :: button:›",
+      "TaskDetailPanel :: button:在 DAG 中定位",
+      "TaskDetailPanel :: button:补充登录测试"
+    ]
+  },
+  "mission-delivery": {
+    "coveredBy": [
+      "e2e/mission-delivery.spec.ts"
+    ],
+    "controls": [
+      "MissionChatPanel :: button:发送",
+      "MissionChatPanel :: textarea:提出一个小修复，或描述一个较大请求 — Agent 会自动判断。",
+      "MissionWorkspace :: button:1草稿",
+      "MissionWorkspace :: button:2澄清",
+      "MissionWorkspace :: button:3合同",
+      "MissionWorkspace :: button:4DAG",
+      "MissionWorkspace :: button:5执行",
+      "MissionWorkspace :: button:6评审",
+      "MissionWorkspace :: button:7交付",
+      "MissionWorkspace :: button:8报告",
+      "MissionWorkspace :: button:删除",
+      "MissionWorkspace :: button:导出",
+      "MissionWorkspace :: button:查看完整报告",
+      "MissionWorkspace :: button:重启"
+    ]
+  },
+  "mission-draft": {
+    "coveredBy": [
+      "e2e/mission-preflight.spec.ts"
+    ],
+    "controls": [
+      "MissionDraftStage :: button:开始 Preflight",
+      "MissionDraftStage :: button:快速规划",
+      "MissionDraftStage :: button:打开 DAG",
+      "MissionWorkspace :: button:1草稿",
+      "MissionWorkspace :: button:2澄清",
+      "MissionWorkspace :: button:3合同",
+      "MissionWorkspace :: button:4DAG",
+      "MissionWorkspace :: button:5执行",
+      "MissionWorkspace :: button:6评审",
+      "MissionWorkspace :: button:7交付",
+      "MissionWorkspace :: button:8报告",
+      "MissionWorkspace :: button:删除",
+      "MissionWorkspace :: button:导出"
+    ]
+  },
+  "mission-empty": {
+    "coveredBy": [
+      "e2e/mission-workspace.spec.ts"
+    ],
+    "controls": [
+      "MissionWorkspace :: button:新建 Mission"
+    ]
+  },
+  "mission-preflight": {
+    "coveredBy": [
+      "e2e/mission-preflight.spec.ts"
+    ],
+    "controls": [
+      "ContractPanel :: button:▶决策时间线1",
+      "ContractPanel :: button:✓签署合同并启动 Swarm",
+      "ContractPanel :: input[text]:input",
+      "MissionWorkspace :: button:1草稿",
+      "MissionWorkspace :: button:2澄清",
+      "MissionWorkspace :: button:3合同",
+      "MissionWorkspace :: button:4DAG",
+      "MissionWorkspace :: button:5执行",
+      "MissionWorkspace :: button:6评审",
+      "MissionWorkspace :: button:7交付",
+      "MissionWorkspace :: button:8报告",
+      "MissionWorkspace :: button:A需要 refresh token",
+      "MissionWorkspace :: button:B暂不需要",
+      "MissionWorkspace :: button:删除",
+      "MissionWorkspace :: button:发送",
+      "MissionWorkspace :: button:场景走查",
+      "MissionWorkspace :: button:导出",
+      "MissionWorkspace :: button:风险标记",
+      "MissionWorkspace :: button:魔鬼代言人",
+      "MissionWorkspace :: input[text]:输入回复，或点击选项…",
+      "MissionWorkspace :: summary:▶已完成思考"
+    ]
+  },
+  "mission-report": {
+    "coveredBy": [
+      "e2e/mission-report.spec.ts"
+    ],
+    "controls": [
+      "ReportView :: button:Delivery2",
+      "ReportView :: button:Evaluator 审查2",
+      "ReportView :: button:Learning Flywheel",
+      "ReportView :: button:▾Delivery",
+      "ReportView :: button:▾Evaluator 审查",
+      "ReportView :: button:▾Learning Flywheel",
+      "ReportView :: button:▾任务矩阵",
+      "ReportView :: button:▾已知限制",
+      "ReportView :: button:▾成本明细",
+      "ReportView :: button:▾执行摘要",
+      "ReportView :: button:▾架构决策",
+      "ReportView :: button:不同意",
+      "ReportView :: button:任务矩阵3",
+      "ReportView :: button:关闭",
+      "ReportView :: button:同意",
+      "ReportView :: button:对比合同",
+      "ReportView :: button:导出 Markdown",
+      "ReportView :: button:已知限制2",
+      "ReportView :: button:成本明细",
+      "ReportView :: button:执行摘要",
+      "ReportView :: button:架构决策2",
+      "ReportView :: button:重新生成"
+    ]
+  },
+  "mission-report-contract-overlay": {
+    "coveredBy": [
+      "e2e/mission-report.spec.ts"
+    ],
+    "controls": [
+      "ContractCompareOverlay :: button:关闭"
+    ]
+  },
+  "mission-report-no-report": {
+    "coveredBy": [
+      "e2e/mission-report.spec.ts"
+    ],
+    "controls": [
+      "ReportView :: button:关闭",
+      "ReportView :: button:生成报告"
+    ]
+  },
+  "mission-review": {
+    "coveredBy": [
+      "e2e/mission-review.spec.ts"
+    ],
+    "controls": [
+      "AgentReviewTabs :: button:OAuth Worker7.5",
+      "AgentReviewTabs :: button:测试 Worker",
+      "DiffFileTree :: button:Asrc/auth/logout.rs",
+      "DiffFileTree :: button:Msrc/auth/oauth.rs5/10",
+      "EvaluatorAnnotation :: button:忽略",
+      "EvaluatorAnnotation :: button:请求修改",
+      "EvaluatorAnnotation :: button:请求返工",
+      "ReviewActionBar :: button:拒绝",
+      "ReviewActionBar :: button:请求修改",
+      "ReviewActionBar :: button:通过",
+      "ReviewFilterBar :: button:全部2",
+      "ReviewFilterBar :: button:全部通过",
+      "ReviewFilterBar :: button:已通过0",
+      "ReviewFilterBar :: button:待审查2",
+      "ReviewView :: select:select"
+    ]
+  },
+  "mission-review-annotation-rework-dialog": {
+    "coveredBy": [
+      "e2e/mission-review.spec.ts"
+    ],
+    "controls": [
+      "ReworkRequestDialog :: button:取消",
+      "ReworkRequestDialog :: button:提交返工请求",
+      "ReworkRequestDialog :: input[radio]:严重",
+      "ReworkRequestDialog :: input[radio]:轻微",
+      "ReworkRequestDialog :: input[radio]:阻塞",
+      "ReworkRequestDialog :: textarea:哪里不对",
+      "ReworkRequestDialog :: textarea:证据（选填）"
+    ]
+  },
+  "mission-review-revision-dialog": {
+    "coveredBy": [
+      "e2e/mission-review.spec.ts"
+    ],
+    "controls": [
+      "RevisionDialog :: button:取消",
+      "RevisionDialog :: button:提交",
+      "RevisionDialog :: textarea:说明需要做哪些修改…"
+    ]
+  },
+  "mission-running-events": {
+    "coveredBy": [
+      "e2e/mission-running.spec.ts"
+    ],
+    "controls": [
+      "AgentTerminalPane :: button:⋮",
+      "AgentTerminalPane :: button:▸📖read_file src/foo.rs · grep \"needle\"2 ops",
+      "AgentTerminalPane :: button:查看入参",
+      "AskUserQuestionLine :: button:Submit answer",
+      "AskUserQuestionLine :: button:○不需要",
+      "AskUserQuestionLine :: button:○需要",
+      "AskUserQuestionLine :: button:☐dev",
+      "AskUserQuestionLine :: button:☐staging",
+      "WorkspaceView :: button:← 返回",
+      "WorkspaceView :: button:列表",
+      "WorkspaceView :: button:加载历史",
+      "WorkspaceView :: button:广播",
+      "WorkspaceView :: button:网格",
+      "WorkspaceView :: button:聚焦",
+      "WorkspaceView :: button:返回 DAG",
+      "WorkspaceView :: input[text]:当前没有运行中的 Agent"
+    ]
+  },
+  "mission-running-focus": {
+    "coveredBy": [
+      "e2e/mission-running.spec.ts"
+    ],
+    "controls": [
+      "AgentTerminalPane :: button:⋮",
+      "WorkspaceView :: button:← 返回",
+      "WorkspaceView :: button:列表",
+      "WorkspaceView :: button:加载历史",
+      "WorkspaceView :: button:广播",
+      "WorkspaceView :: button:网格",
+      "WorkspaceView :: button:聚焦",
+      "WorkspaceView :: button:返回 DAG",
+      "WorkspaceView :: input[text]:向所有运行中的 Agent 广播便签…（⌘↵）"
+    ]
+  },
+  "mission-running-grid": {
+    "coveredBy": [
+      "e2e/mission-running.spec.ts"
+    ],
+    "controls": [
+      "AgentTerminalPane :: button:⋮",
+      "AgentTerminalPane :: button:⌃F",
+      "WorkspaceView :: button:列表",
+      "WorkspaceView :: button:加载历史",
+      "WorkspaceView :: button:广播",
+      "WorkspaceView :: button:网格",
+      "WorkspaceView :: button:聚焦",
+      "WorkspaceView :: button:返回 DAG",
+      "WorkspaceView :: input[text]:向所有运行中的 Agent 广播便签…（⌘↵）"
+    ]
+  },
+  "mission-running-list": {
+    "coveredBy": [
+      "e2e/mission-running.spec.ts"
+    ],
+    "controls": [
+      "WorkspaceView :: button:列表",
+      "WorkspaceView :: button:加载历史",
+      "WorkspaceView :: button:实现 OAuth providerrunning步骤2Tokens1.5k费用$0.4200",
+      "WorkspaceView :: button:广播",
+      "WorkspaceView :: button:网格",
+      "WorkspaceView :: button:聚焦",
+      "WorkspaceView :: button:补充登录测试completed步骤2Tokens2.0k费用$1.5000",
+      "WorkspaceView :: button:返回 DAG",
+      "WorkspaceView :: input[text]:向所有运行中的 Agent 广播便签…（⌘↵）"
+    ]
+  },
+  "mission-running-pane-menu": {
+    "coveredBy": [
+      "e2e/mission-running.spec.ts"
+    ],
+    "controls": [
+      " :: menuitem:发送便签",
+      " :: menuitem:带反馈返工…",
+      " :: menuitem:暂停",
+      " :: menuitem:终止并重启"
+    ]
+  },
+  "mission-running-pane-note-dialog": {
+    "coveredBy": [
+      "e2e/mission-running.spec.ts"
+    ],
+    "controls": [
+      "AgentTerminalPane :: button:发送",
+      "AgentTerminalPane :: button:取消",
+      "AgentTerminalPane :: textarea:输入一段提示给 Agent…"
+    ]
+  },
+  "mission-running-pane-rework-dialog": {
+    "coveredBy": [
+      "e2e/mission-running.spec.ts"
+    ],
+    "controls": [
+      "ReworkRequestDialog :: button:取消",
+      "ReworkRequestDialog :: button:提交返工请求",
+      "ReworkRequestDialog :: input[radio]:严重",
+      "ReworkRequestDialog :: input[radio]:轻微",
+      "ReworkRequestDialog :: input[radio]:阻塞",
+      "ReworkRequestDialog :: textarea:哪里不对",
+      "ReworkRequestDialog :: textarea:证据（选填）"
+    ]
+  },
+  "mission-workspace-delete-dialog": {
+    "coveredBy": [
+      "e2e/mission-workspace.spec.ts"
+    ],
+    "controls": [
+      "DeleteConfirmDialog :: button:删除",
+      "DeleteConfirmDialog :: button:取消",
+      "DeleteConfirmDialog :: input[checkbox]:同时删除工作区目录与所有 worktree"
+    ]
+  },
+  "mission-workspace-restart-dialog": {
+    "coveredBy": [
+      "e2e/mission-workspace.spec.ts"
+    ],
+    "controls": [
+      "RestartConfirmDialog :: button:取消",
+      "RestartConfirmDialog :: button:重跑全部"
+    ]
+  },
+  "planner-completed": {
+    "coveredBy": [
+      "e2e/mission-preflight.spec.ts"
+    ],
+    "controls": [
+      "PlannerSuccessCard :: button:关闭",
+      "PlannerSuccessCard :: button:查看任务图"
+    ]
+  },
+  "planner-running": {
+    "coveredBy": [
+      "e2e/mission-preflight.spec.ts"
+    ],
+    "controls": [
+      "PlannerLoopPanel :: button:收起"
+    ]
+  },
+  "settings": {
+    "coveredBy": [
+      "e2e/settings.spec.ts"
+    ],
+    "controls": [
+      "ApprovalPolicySection :: button:0–1。累计成本达到合同预算的此比例时弹出审批。0 表示关闭。",
+      "ApprovalPolicySection :: button:Agent 触发受保护路径、危险命令、预算超限或升级子任务时，会暂停并请求你的批准。",
+      "ApprovalPolicySection :: button:Chat agent commit 超过此行数需要审批。0 表示关闭。",
+      "ApprovalPolicySection :: button:审批未处理多久后自动过期。范围 30–3600 秒。",
+      "ApprovalPolicySection :: button:每行一个。匹配 shell_exec 调用首词（小写）。",
+      "ApprovalPolicySection :: button:每行一个。相对于工作区根目录的路径前缀（POSIX 风格）。",
+      "ApprovalPolicySection :: input[number]:input",
+      "ApprovalPolicySection :: textarea:package.json\nsrc-tauri/tauri.conf.json\n.github/",
+      "ApprovalPolicySection :: textarea:rm\ngit push\ngit reset",
+      "DeveloperSection :: button:DAG 中如果一个 task 有多个 parent（菱形汇合），planner 会自动插入一个专属的「merge agent」节点，它有独立的 LLM 上下文，显式合并两路 worktree 并跑你配置的 verify 命令。默认关闭，保持旧版「theirs 兜底」的隐式 `prepare_task_base` 行为。仅对**新建**的 mission 生效——已存在的 mission 沿用其计划签订时的策略。",
+      "DeveloperSection :: button:Merge agent 调用 `task_complete` 前**必须**成功执行（exit code = 0）的 shell 命令。通过 CommandPasses guardrail 强制，300s 超时。留空 = 不设硬 gate（merge agent 仍可用 shell_exec 自评，但无自动校验）。「启用显式 merge 节点」关闭时此项禁用。",
+      "DeveloperSection :: button:在 agent 时间线中显示 recovery_attempt / recovery_succeeded 事件。默认隐藏——agent 自动从 prompt-too-long、idle 超时、max-tokens 撞顶、模型 fallback 等场景救回来时不打扰用户。需要查清楚具体走了哪条恢复路径以及次数时再打开。",
+      "DeveloperSection :: button:开启后，agent 在每次 mission 启动时会加载该 workspace 下的 `.agent_swarm/hooks.json` 并在 phase 边界（PostToolUse / Stop 等）通过 `sh -c` 执行注册的 shell 命令。默认关闭——这些命令以你的用户权限运行，能编辑 workspace 的任何人都可触发任意代码执行。仅在审计过 hook 内容后打开。每个 hook 60s 超时，失败时仅降级为 advisory inject 而不会强杀 agent。",
+      "DeveloperSection :: button:面向 agent 循环内部调试的开关。默认值面向最终用户调优；仅在排查具体问题时打开。",
+      "DeveloperSection :: input[text]:Merge 节点 verify 命令（全局默认）",
+      "DeveloperSection :: radio:Off",
+      "DeveloperSection :: radio:On",
+      "DeveloperSection :: radio:允许（已审计）",
+      "DeveloperSection :: radio:用显式 merge agent",
+      "DeveloperSection :: radio:禁用（默认，安全）",
+      "DeveloperSection :: radio:隐式 theirs 兜底（默认）",
+      "DiagnosticsSection :: button:导出包含最近后端日志、应用版本、数据库摘要的文本包，方便你提交 bug 报告。敏感数据（API 密钥、家目录用户名）会自动脱敏。",
+      "DiagnosticsSection :: button:导出诊断包",
+      "DiagnosticsSection :: button:打开日志目录",
+      "LanguageSection :: button:切换 UI 语言。即时生效，重启后保留。",
+      "LanguageSection :: radio:English",
+      "LanguageSection :: radio:简体中文",
+      "ReworkSection :: button:关闭时，撞上错误上游产出的 agent 只能在本地绕开。启用后，出问题的任务会被克隆成一个新节点，投诉内容作为它的任务简报；已经跑过的下游一并克隆，旧节点置灰留档。图始终无环——没有任何节点是原地重跑的。",
+      "ReworkSection :: button:内层断路器。即使波次还有剩余，同一个任务被克隆的次数也不会超过这个值——它防止某一个怎么修都修不好的节点吃掉整个预算。",
+      "ReworkSection :: button:同一 mission 内的 agent 共享只读查询（列目录、搜索、读文件）和失败命令的复盘。写操作从不缓存；某个 agent 改过的文件，它自己再读时一定读真实内容——读到过期内容比多读一次糟糕得多。",
+      "ReworkSection :: button:当下游任务发现上游产出有问题时，返工闭环会重跑上游任务以及所有已经基于它构建的下游。共享探查缓存则避免并行 agent 反复摸索同一份代码库。",
+      "ReworkSection :: button:断路器。每展开一次消耗一个波次；用尽后新的投诉仍会记录，但不再展开。设为 0 则完全关闭自动展开。",
+      "ReworkSection :: button:评审给出的分数低于质量阈值时自动提交一条投诉。如果你更想自己看过低分再手动点「请求返工」，就关掉它——无论开关如何，分数都照常记录。",
+      "ReworkSection :: input[number]:input",
+      "ReworkSection :: radio:仅手动",
+      "ReworkSection :: radio:关闭",
+      "ReworkSection :: radio:启用",
+      "ReworkSection :: radio:自动",
+      "RuntimeSection :: button:可选的 `codeagentcli` 可执行文件路径覆盖。留空时依次从 AGENT_SWARM_CODEAGENT_BIN、打包资源、开发期回退路径或 PATH 解析。",
+      "RuntimeSection :: button:所有 agent 循环（编码 agent、planner、evaluator、follow-up chat）统一运行在 CodeAgentCLI ACP harness 上，AgentSwarm 工作流工具通过本地 MCP server 桥接。",
+      "RuntimeSection :: input[text]:CodeAgentCLI 可执行文件路径",
+      "SettingsView :: button:0 = 关闭（行为同旧版，仅 max_steps 生效）。推荐值：模型 context window 的约 30%（如 128K 模型设 40000）。范围 0 – 1,000,000。",
+      "SettingsView :: button:Agent 单任务从拉起到结束的总墙钟超时（兜底防御无限循环）。建议 ≥ 600 秒。",
+      "SettingsView :: button:Coding Agent 与 Chat 每次 LLM 请求的 max_tokens。推理模型（DeepSeek-V4 / GLM / Qwen3 等）会先消耗思考预算再输出正文，这个值太小会导致回复为空。撞顶时系统会自动升档重试一次。范围 1024–524288。",
+      "SettingsView :: button:DeepSeek 官方 APIapi.deepseek.com · deepseek-v4-flash",
+      "SettingsView :: button:LLM 流式响应相邻 chunk 间的静默上限。0 表示关闭 idle 检测，仅由 wall-clock 兜底。修改在下一次 Agent / Chat / Planner 任务启动时生效；正在运行中的 Agent 沿用旧值。",
+      "SettingsView :: button:OpenAI 兼容 Chat Completions 端点，通常以 /v1 结尾。",
+      "SettingsView :: button:Planner、Agent 与 Chat 默认使用的模型。",
+      "SettingsView :: button:Pre-flight 与 Planner 每次 LLM 请求的 max_tokens。若签约或规划阶段报「输出被截断」，把这个值调大。范围 1024–524288。",
+      "SettingsView :: button:主模型返回过载（HTTP 5xx）或限速（HTTP 429）错误时，自动切换到 fallback 模型重发当前 step。恢复过程对 agent 循环透明，mission 进度不丢失。",
+      "SettingsView :: button:供应商标识，用于路由 API 密钥查询（如 openai、anthropic、openai_compat）。",
+      "SettingsView :: button:保存密钥",
+      "SettingsView :: button:保存密钥时会一并保存当前的供应商、Base URL 与默认模型；DeepSeek 官方 API 只需选择预设并粘贴密钥即可。",
+      "SettingsView :: button:单次任务里 LLM 步数硬上限。超出即按 max_steps 失败，原因会写在 DAG 节点上。",
+      "SettingsView :: button:打开时（默认），切换后后续 step 继续用 fallback——因上游过载通常持续几分钟，频繁切回主模型等于反复撞墙。关闭时，下一 step 重新尝试主模型（若仍失败会再次切换）。",
+      "SettingsView :: button:控制单个任务的并发、步数、超时与输出 token 上限。",
+      "SettingsView :: button:显示",
+      "SettingsView :: button:测试连接",
+      "SettingsView :: button:用当前表单值发一个最小请求验证 provider/URL/模型/密钥四件套。无需先保存。",
+      "SettingsView :: button:留空 = 关闭。必须是当前 provider 能调起的模型（尚不支持跨厂商 fallback）。示例：deepseek-chat 作为 deepseek-v4 的 fallback。",
+      "SettingsView :: button:设置模型请求的端点、默认模型与供应商标识；测试连接不会保存改动。",
+      "SettingsView :: button:配置 LLM 供应商。密钥仅保存在本机，永不外传。",
+      "SettingsView :: button:限制单 agent 在所有 step 上的累计输出 token。当 agent 用掉 90% 或连续 3 轮新输出 < 500 token（边际收益递减）时，引擎注入一条「该收尾了」的提示促 agent 调 task_complete。max_steps 硬上限作为兜底保留。",
+      "SettingsView :: input[number]:Agent 单次输出上限（tokens）",
+      "SettingsView :: input[number]:Agent 最大步数",
+      "SettingsView :: input[number]:Agent 超时（秒）",
+      "SettingsView :: input[number]:Planner 单次输出上限（tokens）",
+      "SettingsView :: input[number]:单步空闲超时（秒）",
+      "SettingsView :: input[number]:最大并发 Agent 数",
+      "SettingsView :: input[number]:输出 token 预算（tokens）",
+      "SettingsView :: input[password]:API 密钥codeagentcli",
+      "SettingsView :: input[text]:Base URL",
+      "SettingsView :: input[text]:Fallback 模型",
+      "SettingsView :: input[text]:供应商",
+      "SettingsView :: input[text]:模型",
+      "SettingsView :: radio:下一 step 重新尝试主模型",
+      "SettingsView :: radio:切换后保持使用 fallback（推荐）"
+    ]
+  },
+  "shell-thread": {
+    "coveredBy": [
+      "e2e/shell.spec.ts",
+      "e2e/thread.spec.ts"
+    ],
+    "controls": [
+      "Sidebar :: button:+新建对话",
+      "Sidebar :: button:修复登录流程",
+      "Sidebar :: button:新建任务",
+      "Sidebar :: button:洞察",
+      "Sidebar :: button:添加 OAuth 登录",
+      "Sidebar :: button:设置",
+      "ThreadView :: button:升级为 Mission",
+      "ThreadView :: button:发送",
+      "ThreadView :: button:变更",
+      "ThreadView :: button:终端",
+      "ThreadView :: input[text]:模型",
+      "ThreadView :: select:Thread profile",
+      "ThreadView :: select:工具权限策略",
+      "ThreadView :: textarea:向这个仓库提问…",
+      "Titlebar :: button:AGagent_swarm▾",
+      "Titlebar :: button:Theme: system",
+      "Titlebar :: button:命令面板 (⌘K)",
+      "Titlebar :: button:审批 (0 待处理)"
+    ]
+  },
+  "thread-apikey-banner": {
+    "coveredBy": [
+      "e2e/thread.spec.ts"
+    ],
+    "controls": [
+      "ApiKeyBanner :: button:打开设置"
+    ]
+  },
+  "thread-diff-panel": {
+    "coveredBy": [
+      "e2e/thread.spec.ts"
+    ],
+    "controls": [
+      "DiffFileTree :: button:Msrc/auth/oauth.rs",
+      "ThreadDiffPanel :: button:关闭",
+      "ThreadDiffPanel :: button:刷新"
+    ]
+  },
+  "thread-inline-approvals": {
+    "coveredBy": [
+      "e2e/thread.spec.ts"
+    ],
+    "controls": [
+      "ThreadApprovals :: button:批准",
+      "ThreadApprovals :: button:拒绝"
+    ]
+  },
+  "workspace-standalone": {
+    "coveredBy": [
+      "e2e/workspace-standalone.spec.ts"
+    ],
+    "controls": [
+      "AgentTerminalPane :: button:⋮",
+      "AgentTerminalPane :: button:⌃F",
+      "WorkspaceView :: button:全部 Agent",
+      "WorkspaceView :: button:列表",
+      "WorkspaceView :: button:网格",
+      "WorkspaceView :: button:聚焦"
+    ]
+  },
+  "workspace-standalone-empty": {
+    "coveredBy": [
+      "e2e/workspace-standalone.spec.ts"
+    ],
+    "controls": [
+      "WorkspaceView :: button:全部 Agent",
+      "WorkspaceView :: button:列表",
+      "WorkspaceView :: button:网格",
+      "WorkspaceView :: button:聚焦"
+    ]
+  },
+  "workspace-standalone-filter-open": {
+    "coveredBy": [
+      "e2e/workspace-standalone.spec.ts"
+    ],
+    "controls": [
+      "AgentTerminalPane :: button:⋮",
+      "AgentTerminalPane :: button:⌃F",
+      "WorkspaceView :: button:全部 Agent",
+      "WorkspaceView :: button:列表",
+      "WorkspaceView :: button:添加 OAuth 登录completed",
+      "WorkspaceView :: button:网格",
+      "WorkspaceView :: button:聚焦"
+    ]
+  }
+}

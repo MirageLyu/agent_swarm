@@ -1,5 +1,5 @@
 ---
-description: 写 git commit message 时阅读。Miragenty 遵循 Conventional Commits 1.0：type(scope): description，列出本项目推荐的 scope 和示例。
+description: 写 git commit message 时阅读。AgentSwarm 遵循 Conventional Commits 1.0：type(scope): description，列出本项目推荐的 scope 和示例。
 alwaysApply: false
 ---
 

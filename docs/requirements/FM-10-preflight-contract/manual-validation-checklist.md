@@ -1,7 +1,7 @@
 # FM-10.3 ~ FM-10.6 手动验证 Checklist
 
 > 日期: 2026-04-10
-> 前置条件: `RUST_LOG=miragenty=debug cargo tauri dev`
+> 前置条件: `RUST_LOG=agent_swarm=debug cargo tauri dev`
 > 测试场景: 输入「实现一个用户认证系统，支持邮箱注册、OAuth 第三方登录、密码重置、RBAC 权限控制」
 
 ---
@@ -236,25 +236,25 @@
 # 在 cargo tauri dev 的终端中，对话结束后执行：
 
 # FM-10.3: 动态 Prompt — 查看每轮的 phase 和 convergence_score
-grep "preflight round completed" /tmp/miragenty.log
+grep "preflight round completed" /tmp/agent_swarm.log
 
 # FM-10.4: 缓存命中
-grep "preflight cache metrics" /tmp/miragenty.log
+grep "preflight cache metrics" /tmp/agent_swarm.log
 
 # FM-10.5: 微压缩
-grep "micro-compact applied" /tmp/miragenty.log
+grep "micro-compact applied" /tmp/agent_swarm.log
 
 # FM-10.5: 全量压缩
-grep "full compaction" /tmp/miragenty.log
+grep "full compaction" /tmp/agent_swarm.log
 
 # FM-10.6: 决策记录写入
-grep "insert_decision_entry\|decision_log" /tmp/miragenty.log
+grep "insert_decision_entry\|decision_log" /tmp/agent_swarm.log
 
 # 全局异常
-grep "ERROR\|WARN" /tmp/miragenty.log
+grep "ERROR\|WARN" /tmp/agent_swarm.log
 ```
 
-> 注: 如果日志直接输出到 stderr 而非文件，请直接在终端中观察或用 `cargo tauri dev 2>&1 | tee /tmp/miragenty.log` 重定向。
+> 注: 如果日志直接输出到 stderr 而非文件，请直接在终端中观察或用 `cargo tauri dev 2>&1 | tee /tmp/agent_swarm.log` 重定向。
 
 ---
 

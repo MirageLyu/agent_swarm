@@ -559,7 +559,7 @@ pub fn get_default_workspace_path(
 
     let home = dirs::home_dir().ok_or("Cannot determine home directory")?;
     let workspace_path = home
-        .join("miragenty-workspaces")
+        .join("agent_swarm-workspaces")
         .join(format!("{slug}-{short_id}"));
 
     Ok(DefaultWorkspacePath {

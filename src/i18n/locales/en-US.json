@@ -11,6 +11,7 @@
     "close": "Close",
     "open": "Open",
     "loading": "Loading…",
+    "moreInfo": "Show details",
     "refresh": "Refresh",
     "retry": "Retry",
     "back": "Back",
@@ -62,7 +63,7 @@
     }
   },
   "nav": {
-    "appTitle": "Miragenty Commander",
+    "appTitle": "CodeAgentCLI Desktop",
     "missions": "Missions",
     "preflight": "Pre-flight",
     "workspace": "Workspace",
@@ -82,7 +83,8 @@
       "toggleTheme": "Toggle Theme",
       "sendBreadcrumb": "Send Breadcrumb",
       "breadcrumbPlaceholder": "Type a note to broadcast to all running agents…",
-      "breadcrumbHint": "Press ⏎ to broadcast to every running agent in “{{mission}}”. Esc to go back."
+      "breadcrumbHint": "Press ⏎ to broadcast to every running agent in “{{mission}}”. Esc to go back.",
+      "newThread": "New Thread"
     },
     "metrics": {
       "agents": "Agents:"
@@ -91,16 +93,36 @@
       "label": "Agents",
       "empty": "No agents",
       "idle": "idle"
-    }
+    },
+    "thread": "Thread",
+    "threads": "Threads",
+    "newThread": "New Thread",
+    "newMission": "New Mission",
+    "openRepository": "Open repository…",
+    "openRepositoryFirst": "Open a repository first",
+    "noProject": "No project",
+    "noThreads": "No threads yet",
+    "noMissions": "No missions yet",
+    "project": "Project",
+    "mission": "Mission"
   },
   "settings": {
     "title": "Settings",
+    "pageSubtitle": "Configure the model provider, credentials, and runtime behavior.",
     "providerHeader": "LLM Provider",
+    "connectionIntro": "Set the API endpoint, default model, and provider identifier. Testing the connection does not save changes.",
+    "quickPresetLabel": "Quick preset",
+    "presetDeepSeekName": "DeepSeek Official API",
+    "presetDeepSeekMeta": "api.deepseek.com · deepseek-v4-flash",
     "agentsHeader": "Agents",
+    "agentsIntro": "Control concurrency, step limits, timeouts, and output token caps for each task.",
     "providerPlaceholder": "openai",
     "baseUrlPlaceholder": "https://api.openai.com/v1",
+    "baseUrlHint": "OpenAI-compatible Chat Completions endpoint, usually ending with /v1.",
+    "baseUrlInvalid": "Enter a valid URL starting with http:// or https://.",
     "modelPlaceholder": "gpt-4o",
     "modelLabel": "Model",
+    "modelHint": "Default model used by the planner, coding agents, and chat.",
     "providerNameLabel": "Provider",
     "providerHint": "Provider identifier used for routing API key lookups (e.g. openai, anthropic, openai_compat).",
     "configSavedHint": "Configuration saved. New values take effect on the next agent run.",
@@ -114,6 +136,10 @@
     "defaultModelLabel": "Default Model",
     "apiKeyLabel": "API Key",
     "apiKeyPlaceholder": "Paste your key (sk-… / sk-ant-…)",
+    "showKey": "Show",
+    "hideKey": "Hide",
+    "apiKeyProviderMismatch": "Provider changed to \"{{current}}\" — saving the key will apply this provider and endpoint. The existing key belongs to \"{{saved}}\".",
+    "apiKeyAutoSaveHint": "Saving the key also saves the selected provider, base URL, and model. For DeepSeek Official, just pick the preset and paste your key.",
     "apiKeyConfigured": "Configured",
     "apiKeyMissing": "Not configured",
     "saveKey": "Save Key",
@@ -157,6 +183,9 @@
     "exporting": "Exporting…",
     "exportDiagnosticsSuccess": "Wrote {{size}} to {{path}} ({{count}} log file(s) included).",
     "exportDiagnosticsError": "Export failed: {{message}}",
+    "openLogDirectory": "Open log folder",
+    "openLogDirectorySuccess": "Opened logs folder: {{path}}",
+    "openLogDirectoryError": "Failed to open logs folder: {{message}}",
     "developerHeader": "Developer",
     "developerIntro": "Toggles for debugging agent loop internals. Defaults are tuned for end users; flip these on when investigating a specific incident.",
     "showSilentRecoveryLabel": "Show silent recovery events",
@@ -174,7 +203,7 @@
     "fallbackStickyOn": "Stay on fallback after switching (recommended)",
     "fallbackStickyOff": "Try primary again on next step",
     "allowCommandHooksLabel": "Allow workspace command hooks (RCE risk)",
-    "allowCommandHooksHint": "When enabled, the agent will load `.miragenty/hooks.json` from each mission's workspace and execute the registered shell commands at phase boundaries (PostToolUse, Stop, etc). DEFAULT OFF — these commands run with your user privileges via `sh -c`, so anyone who can edit the workspace can execute arbitrary code. Only enable after auditing every hook command. Each hook is timeout-capped at 60s and failures degrade to advisory injections rather than killing the agent.",
+    "allowCommandHooksHint": "When enabled, the agent will load `.agent_swarm/hooks.json` from each mission's workspace and execute the registered shell commands at phase boundaries (PostToolUse, Stop, etc). DEFAULT OFF — these commands run with your user privileges via `sh -c`, so anyone who can edit the workspace can execute arbitrary code. Only enable after auditing every hook command. Each hook is timeout-capped at 60s and failures degrade to advisory injections rather than killing the agent.",
     "allowCommandHooksOn": "Allow (audited)",
     "allowCommandHooksOff": "Block (default, safe)",
     "explicitMergeNodeLabel": "Enable explicit merge node",
@@ -184,6 +213,13 @@
     "mergeVerifyCommandLabel": "Merge verify command (global default)",
     "mergeVerifyCommandPlaceholder": "e.g. cargo check, npm run build, pnpm test",
     "mergeVerifyCommandHint": "Shell command the merge agent MUST run successfully (exit code 0) before it can mark the merge task complete. Enforced via a CommandPasses guardrail with a 300s timeout. Leave empty to skip the hard gate — the merge agent will still self-verify via shell_exec, but no automated check enforces it. Disabled until 'explicit merge node' is enabled.",
+    "runtimeHeader": "CodeAgentCLI Runtime",
+    "runtimeIntro": "All agent loops (coding agents, planner, evaluator, and follow-up chat) run on the CodeAgentCLI ACP harness. AgentSwarm workflow tools are bridged over a local MCP server.",
+    "runtimeBackendLabel": "Agent harness",
+    "runtimeBackendValue": "CodeAgentCLI ACP",
+    "codeagentBinaryLabel": "CodeAgentCLI binary path",
+    "codeagentBinaryPlaceholder": "Leave empty to auto-detect",
+    "codeagentBinaryHint": "Optional override for the `codeagentcli` executable. Leave empty to resolve from AGENT_SWARM_CODEAGENT_BIN, bundled resources, the dev fallback, or PATH.",
     "reworkHeader": "Rework loop & shared exploration",
     "reworkIntro": "When a downstream task finds its upstream output defective, the rework loop re-runs the upstream task and everything already built on top of it. The shared exploration cache stops parallel agents from re-discovering the same facts about your codebase.",
     "reworkEnabledLabel": "Rework loop",
@@ -318,7 +354,7 @@
       "descPlaceholder": "e.g. Build a user authentication system with sign-up, login, and password reset",
       "repoSection": "Project Repository",
       "fromScratchTitle": "Start from scratch",
-      "fromScratchDesc": "Auto-create under <code>~/miragenty-workspaces/</code> and run git init",
+      "fromScratchDesc": "Auto-create under <code>~/agent_swarm-workspaces/</code> and run git init",
       "fromExistingTitle": "Existing repo",
       "fromExistingDesc": "Pick a local directory; pre-flight / planner can read it",
       "pickDirectory": "Choose directory…",
@@ -386,6 +422,10 @@
       "hideReferenceEdges": "Hide reference edges ({{count}})",
       "referenceEdgesHint": "Reference edges carry document-style artifacts (design docs, API specs, reports). Hidden by default to reduce visual clutter; toggle on to see the full artifact provenance.",
       "referenceFanOutTooltip": "This node feeds {{count}} reference artifact(s) downstream (hidden). Toggle \"Show reference edges\" to expand.",
+      "referenceEdgeTooltip": "Reference edge (document artifact) — not a blocking dependency; hidden by default.",
+      "showRedundantEdges": "Show redundant edges ({{count}})",
+      "hideRedundantEdges": "Hide redundant edges ({{count}})",
+      "redundantEdgesHint": "Redundant edges connect a task to an upstream task it already depends on transitively. Hidden by default; toggle on to inspect the raw dependency set.",
       "defectEdgeTooltip": "Defect report ({{severity}}) — the downstream node reported that this upstream node's output is wrong."
     },
     "taskNode": {
@@ -549,7 +589,43 @@
       "hideEvidence": "Hide evidence",
       "dismiss": "Dismiss",
       "dismissHint": "Reject this report as a false alarm. Does not consume a rework wave and does not change the graph."
-    }
+    },
+    "workspace": {
+      "empty": "No missions yet. Describe a goal and the swarm will clarify, plan, and execute it.",
+      "newMission": "New Mission",
+      "stagesAria": "Mission stages",
+      "dismiss": "Dismiss",
+      "progress": "{{completed}}/{{total}} tasks",
+      "stop": "Stop",
+      "restart": "Restart",
+      "export": "Export",
+      "delete": "Delete",
+      "stages": {
+        "draft": "Draft",
+        "preflight": "Preflight",
+        "contract": "Contract",
+        "dag": "DAG",
+        "running": "Running",
+        "review": "Review",
+        "delivery": "Delivery",
+        "report": "Report"
+      },
+      "draft": {
+        "eyebrow": "Draft Mission",
+        "statusLabel": "Status: {{status}}",
+        "preflightTitle": "Start Preflight",
+        "preflightHint": "Clarify requirements and sign a contract before generating the DAG.",
+        "startPreflight": "Start Preflight",
+        "startingPreflight": "Starting…",
+        "quickPlanTitle": "Quick Plan",
+        "quickPlanHint": "Skip clarification and let the planner generate the task DAG directly.",
+        "quickPlan": "Quick Plan",
+        "hasTasks": "{{count}} tasks already exist.",
+        "openDag": "Open DAG"
+      },
+      "planFailed": "Failed to generate the plan."
+    },
+    "planFailed": "Failed to generate the plan."
   },
   "workspace": {
     "title": "Workspace",
@@ -638,7 +714,8 @@
         "tokens": "{{count}} tokens"
       },
       "noEvents": "No events yet"
-    }
+    },
+    "backToDag": "Back to DAG"
   },
   "report": {
     "title": "Mission Report",
@@ -923,9 +1000,7 @@
       "needsReview": "Needs Review",
       "approved": "Approved",
       "summary": "{{files}} files changed · {{approved}} approved · {{needsReview}} needs review",
-      "approveAll": "Approve All",
-      "mergeAll": "Merge All",
-      "mergeAllNotice": "Merge All is not yet available — stay tuned for Phase 2"
+      "approveAll": "Approve All"
     },
     "tree": {
       "heading": "Changed Files ({{count}})",
@@ -996,6 +1071,124 @@
     "viewer": {
       "selectFile": "Select a file to view diff",
       "binaryFile": "Binary file — cannot display diff"
+    }
+  },
+  "thread": {
+    "projectThread": "Project Thread",
+    "userLabel": "You",
+    "assistantLabel": "Assistant",
+    "reasoning": "Reasoning",
+    "toolUse": "Tool",
+    "toolResult": "Result",
+    "toolError": "Tool error",
+    "defaultModel": "Default model",
+    "modelLabel": "Model",
+    "promoteToMission": "Promote to Mission",
+    "promoteDisabledMissionActive": "A mission is already active on this thread",
+    "missionActiveBanner": "Mission “{{title}}” is active — messages are sent as notes to running agents.",
+    "openMission": "Open Mission",
+    "errorBanner": "The last turn failed. Resume the session to continue.",
+    "resumeSession": "Resume session",
+    "sending": "Thinking…",
+    "send": "Send",
+    "stop": "Stop",
+    "composerPlaceholder": "Ask anything about this repository…",
+    "composerNotePlaceholder": "Add a note to the running mission…",
+    "noteRouteHint": "Mission is running — your message will be delivered as a note.",
+    "missionProgress": "{{completed}}/{{total}} tasks",
+    "missionStatus": {
+      "draft": "Draft",
+      "preflight": "Preflight",
+      "planned": "Planned",
+      "running": "Running",
+      "completed": "Completed",
+      "failed": "Failed"
+    },
+    "inlineApprovals": {
+      "title": "Pending approvals ({{count}})"
+    },
+    "noProject": {
+      "title": "Open a repository to start",
+      "description": "Pick a local git repository. It becomes a Project with its own Threads and Missions.",
+      "action": "Open repository…"
+    },
+    "noThread": {
+      "title": "No threads yet",
+      "description": "Start a new conversation in this project, or promote one to a Mission later.",
+      "action": "New Thread"
+    },
+    "timeline": {
+      "empty": "Send a message to start the conversation."
+    },
+    "status": {
+      "idle": "Idle",
+      "running": "Running",
+      "awaiting_approval": "Awaiting approval",
+      "mission_active": "Mission active",
+      "error": "Error"
+    },
+    "sessionHint": {
+      "new": "New session",
+      "resume": "Session resumed",
+      "new_fallback": "New session (recap)",
+      "note": "Routed to mission"
+    },
+    "mergeStatus": {
+      "merged": "Changes merged",
+      "not_merged": "Changes not merged",
+      "conflict": "Merge conflict",
+      "not_applicable": "No changes to merge"
+    },
+    "handoff": {
+      "outcome": {
+        "success": "Success",
+        "partial": "Partial",
+        "failed": "Failed",
+        "cancelled": "Cancelled"
+      },
+      "tasks": "{{completed}}/{{total}} tasks",
+      "openDefects_one": "{{count}} open defect",
+      "openDefects_other": "{{count}} open defects",
+      "viewReport": "View report",
+      "viewDag": "View DAG"
+    },
+    "composer": {
+      "title": "New Mission",
+      "subtitle": "Describe the goal. The swarm will clarify, plan a DAG and execute it in parallel.",
+      "fromThreadHint": "Turn this conversation into a bounded Mission. The result comes back to this Thread.",
+      "descriptionLabel": "Mission description",
+      "descriptionPlaceholder": "What should the swarm accomplish?",
+      "repoSource": "Repository",
+      "repoExisting": "Current project: {{name}}",
+      "repoScratch": "Start from scratch",
+      "repoPick": "Pick another directory…",
+      "repoPickEmpty": "No directory selected",
+      "pickDirectory": "Choose directory…",
+      "creating": "Creating…",
+      "create": "Create Mission",
+      "errorEmpty": "Please describe the mission first.",
+      "errorPickDirectory": "Please pick a repository directory.",
+      "needProject": "Open a repository first to create a Mission."
+    },
+    "settings": {
+      "profile": "Thread profile",
+      "profileDefault": "Profile: default (coding)",
+      "profileCoding": "Coding",
+      "profileChat": "Chat",
+      "permission": "Tool permission policy",
+      "permissionDefault": "Permission: default (ask during missions)",
+      "permissionAutoAllow": "Auto-allow tools",
+      "permissionAutoDeny": "Auto-deny tools"
+    },
+    "diff": {
+      "toggle": "Changes",
+      "title": "Working tree changes",
+      "loading": "Loading…",
+      "refresh": "Refresh",
+      "close": "Close"
+    },
+    "terminal": {
+      "open": "Terminal"
     }
   }
 }

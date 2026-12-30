@@ -93,12 +93,12 @@ return { action: 'stop', completionEvent: ... };
                   └── 否则 → 不停，继续 loop（不需要注入 nudge —— 现 step 已经是 tool_use 跟着自然下一轮）
 ```
 
-**关键差异**：Claude Code 是在 "no more tool_use" 边界（即 LLM 自然结束 turn）做 budget check + nudge；Miragenty 当前完成判定是"必须调 task_complete"，所以**两边的 hook 点不一样**：
+**关键差异**：Claude Code 是在 "no more tool_use" 边界（即 LLM 自然结束 turn）做 budget check + nudge；AgentSwarm 当前完成判定是"必须调 task_complete"，所以**两边的 hook 点不一样**：
 
 - Claude Code：no-tool-use → check budget → 继续就 nudge / 停就退出
-- Miragenty：task_complete + guardrail pass → 完成；否则按现有逻辑下一 step
+- AgentSwarm：task_complete + guardrail pass → 完成；否则按现有逻辑下一 step
 
-**Miragenty 的 budget check 应该放在哪？** 我选 **每 step 末尾，task_complete 判定之前**：
+**AgentSwarm 的 budget check 应该放在哪？** 我选 **每 step 末尾，task_complete 判定之前**：
 
 ```
 [step N 末尾]
@@ -132,7 +132,7 @@ return { action: 'stop', completionEvent: ... };
 //! - output tokens 直接对应 LLM "说了多少 / 调了多少 tool args"，是 agent 进展的真实信号
 //!
 //! 阈值（500 token / 3 轮）从 Claude Code 直接 port——他们在生产数据上调过，
-//! 第一版照搬不调参，后续按 Miragenty 实测数据微调。
+//! 第一版照搬不调参，后续按 AgentSwarm 实测数据微调。
 
 const DIMINISHING_TOKEN_THRESHOLD: u64 = 500;
 const DIMINISHING_ROUND_THRESHOLD: u32 = 3;

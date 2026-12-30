@@ -2390,8 +2390,8 @@ fn render_delivery_for_prompt_includes_primary_deliverable_and_caveat() {
     snapshot.primary_deliverables.push(DeliveryItem {
         id: "app".into(),
         kind: "macos_app".into(),
-        label: "Miragenty.app".into(),
-        path: Some("target/release/bundle/macos/Miragenty.app".into()),
+        label: "AgentSwarm.app".into(),
+        path: Some("target/release/bundle/macos/AgentSwarm.app".into()),
         uri: None,
         is_primary: true,
         why_this_matters: "Runnable app".into(),
@@ -2403,7 +2403,7 @@ fn render_delivery_for_prompt_includes_primary_deliverable_and_caveat() {
     snapshot.caveats.push("Not notarized".into());
 
     let rendered = render_delivery_for_prompt(&snapshot, 2_000);
-    assert!(rendered.contains("Miragenty.app"));
+    assert!(rendered.contains("AgentSwarm.app"));
     assert!(rendered.contains("Not notarized"));
 }
 ```
@@ -2790,7 +2790,7 @@ pub async fn curate_delivery_with_llm(
     handoffs: &[TaskHandoffPacket],
 ) -> MissionDeliverySnapshot {
     let prompt = format!(
-        "You are Miragenty's Delivery Curator. Decide what the user actually received and how to use it. Return ONLY JSON matching MissionDeliverySnapshot.\n\nFallback snapshot:\n{}\n\nCandidates:\n{}\n\nHandoffs:\n{}",
+        "You are AgentSwarm's Delivery Curator. Decide what the user actually received and how to use it. Return ONLY JSON matching MissionDeliverySnapshot.\n\nFallback snapshot:\n{}\n\nCandidates:\n{}\n\nHandoffs:\n{}",
         serde_json::to_string_pretty(&fallback).unwrap_or_default(),
         serde_json::to_string_pretty(candidates).unwrap_or_default(),
         serde_json::to_string_pretty(handoffs).unwrap_or_default(),

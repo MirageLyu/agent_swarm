@@ -1,9 +1,9 @@
 ---
-description: Miragenty 目录心智图 + FM 模块到代码的映射。开始处理新需求、不确定代码该放哪个目录、或者要找某个 FM 功能在哪实现时，先读这条
+description: AgentSwarm 目录心智图 + FM 模块到代码的映射。开始处理新需求、不确定代码该放哪个目录、或者要找某个 FM 功能在哪实现时，先读这条
 alwaysApply: false
 ---
 
-# Miragenty 目录心智图
+# AgentSwarm 目录心智图
 
 Tauri 2 + React 19 + Rust，**desktop-only**（macOS 主战场，Linux/Win 次之）。
 

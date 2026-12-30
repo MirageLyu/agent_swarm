@@ -1,5 +1,5 @@
 ---
-description: Safety rules for all git operations in the Miragenty codebase
+description: Safety rules for all git operations in the AgentSwarm codebase
 globs:
   - "src-tauri/src/git/**"
   - "src-tauri/src/agent/scheduler.rs"
@@ -10,7 +10,7 @@ alwaysApply: false
 
 ## Agent Worktree Merge — 产物交付质量
 
-Miragenty 的核心交付物是 Agent 在 worktree 中产生的文件。merge 到主分支后这些文件直接面向用户。
+AgentSwarm 的核心交付物是 Agent 在 worktree 中产生的文件。merge 到主分支后这些文件直接面向用户。
 
 1. **merge 后的文件绝不允许包含冲突标记**（`<<<<<<<`、`=======`、`>>>>>>>`）。这是用户的最终产出物，不是开发者的中间态。
 2. 冲突必须自动解决：多个 agent 按 DAG 拓扑序合并，冲突文件采用 **当前正在合并的 agent 分支版本**（theirs），因为后合并的 agent 在 DAG 中处于下游，其改动有更高优先级。
@@ -20,7 +20,7 @@ Miragenty 的核心交付物是 Agent 在 worktree 中产生的文件。merge �
 ## Commit 操作
 
 1. 使用 `git add -A` 时必须检查 tree 是否有实际变更，**禁止创建空 commit**。
-2. 签名（signature）不可用时回退到 Miragenty 默认签名，不可 panic。
+2. 签名（signature）不可用时回退到 AgentSwarm 默认签名，不可 panic。
 
 ## Worktree 操作
 

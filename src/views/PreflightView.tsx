@@ -29,7 +29,12 @@ import {
 } from "../utils/preflight-perf";
 import styles from "./PreflightView.module.css";
 
-export function PreflightView() {
+interface PreflightViewProps {
+  /** Phase 3: MissionWorkspace 的 stage；contract 聚焦时压缩对话列给合同让位。 */
+  stageFocus?: "preflight" | "contract";
+}
+
+export function PreflightView({ stageFocus = "preflight" }: PreflightViewProps) {
   const { t } = useTranslation("preflight");
   const { t: tc } = useTranslation("common");
   const missionId = useUiStore((s) => s.activePreflightMissionId);
@@ -428,7 +433,7 @@ export function PreflightView() {
         </div>
       )}
       {signFlow.failureBanner}
-      <div className={styles.main}>
+      <div className={`${styles.main} ${stageFocus === "contract" ? styles.contractFocus : ""}`}>
         <PreflightChat
           messages={messages}
           mode={mode}

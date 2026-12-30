@@ -416,7 +416,7 @@ async fn check_command_passes(
         .arg(cmd)
         .current_dir(&cwd)
         .env(
-            "MIRAGENTY_TASK_COMPLETE_SUMMARY",
+            "AGENT_SWARM_TASK_COMPLETE_SUMMARY",
             ctx.completion_summary.as_deref().unwrap_or(""),
         )
         .output();

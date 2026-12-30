@@ -1,4 +1,4 @@
-# Miragenty 全流程优化提案
+# AgentSwarm 全流程优化提案
 
 > **基于**: [`2026-05-18-macos-calculator-postmortem.md`](./2026-05-18-macos-calculator-postmortem.md)
 > **日期**: 2026-05-18

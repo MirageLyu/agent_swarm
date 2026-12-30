@@ -16,6 +16,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "../components/ui/Button";
 import { commands, type Anomaly, type MissionCostPoint } from "../ipc/commands";
 import { useUiStore } from "../stores/ui-store";
+import { useTaskStore } from "../stores/task-store";
 import styles from "./InsightsView.module.css";
 
 export function InsightsView() {
@@ -48,7 +49,7 @@ export function InsightsView() {
   }, [load]);
 
   return (
-    <div className={styles.container}>
+    <div className={styles.container} data-component="InsightsView">
       <div className={styles.header}>
         <div>
           <h2 className={styles.title}>{t("title")}</h2>
@@ -312,7 +313,10 @@ function AnomaliesPanel({
             <div className={styles.anomalyMeta}>
               <button
                 className={styles.linkButton}
-                onClick={() => openMissionReport(a.mission_id)}
+                onClick={() => {
+                  useTaskStore.getState().selectMission(a.mission_id);
+                  openMissionReport(a.mission_id);
+                }}
                 title={tr("title")}
               >
                 {a.mission_title}

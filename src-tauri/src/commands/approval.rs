@@ -99,6 +99,78 @@ pub struct ResolveApprovalResponse {
     pub delivered: bool,
     /// 解决后的最终状态（数据库视角）。
     pub final_status: String,
+    pub kind: String,
+    pub mission_id: String,
+    /// 仅 escalation approved 时有值。
+    pub child_mission_id: Option<String>,
+    pub repo_path: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct EscalationSideEffect {
+    child_mission_id: Option<String>,
+    repo_path: Option<String>,
+}
+
+/// Phase 4: escalation 审批的统一副作用（创建 / 拒绝 follow-up）。
+///
+/// 旧 UI 可能仍走 `confirm_followup_proposal` / `reject_followup_proposal`，
+/// 但所有入口最终都落到同一套内部实现，保证同一条 `approval_requests` 记录
+/// 只会被消费一次、状态与 UI 同步。
+fn apply_escalation_side_effect(
+    app: &tauri::AppHandle,
+    row: &queries::ApprovalRow,
+    decision: &ApprovalDecision,
+) -> Result<EscalationSideEffect, String> {
+    if row.kind != "escalation" {
+        return Ok(EscalationSideEffect::default());
+    }
+    match decision {
+        ApprovalDecision::Approved => {
+            let payload: serde_json::Value =
+                serde_json::from_str(&row.payload).unwrap_or(serde_json::Value::Null);
+            let title = payload
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| "Follow-up mission".to_string());
+            let request_summary = payload
+                .get("request_summary")
+                .and_then(|v| v.as_str())
+                .or_else(|| payload.get("rationale").and_then(|v| v.as_str()))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| row.title.clone());
+            let resp = crate::commands::chat::confirm_followup_proposal_internal(
+                app.clone(),
+                crate::commands::chat::ConfirmFollowupRequest {
+                    parent_mission_id: row.mission_id.clone(),
+                    title,
+                    request_summary,
+                    repo_path_override: None,
+                },
+                false,
+            )?;
+            Ok(EscalationSideEffect {
+                child_mission_id: Some(resp.child_mission_id),
+                repo_path: Some(resp.repo_path),
+            })
+        }
+        ApprovalDecision::Rejected => {
+            crate::commands::chat::reject_followup_proposal_internal(
+                app.clone(),
+                crate::commands::chat::RejectFollowupRequest {
+                    mission_id: row.mission_id.clone(),
+                },
+                false,
+            )?;
+            Ok(EscalationSideEffect::default())
+        }
+        _ => Ok(EscalationSideEffect::default()),
+    }
 }
 
 #[tauri::command]
@@ -110,6 +182,10 @@ pub async fn resolve_approval(
     let decision = parse_user_decision(&request.decision)?;
 
     let db = app.state::<Database>();
+    let row = db
+        .with_conn(|c| queries::get_approval(c, &request.request_id))
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("approval `{}` not found", request.request_id))?;
 
     // 1) DB-first 写入：保证刷新看到最终状态；失败说明已被 sweep / cancel 抢先。
     //    注意 set_agent_running 由协调器 submit_and_wait 兜底，这里不再处理。
@@ -140,10 +216,29 @@ pub async fn resolve_approval(
 
     // 2) 唤醒等待槽。即便 DB 没赢也尝试一次（防御性，coord.resolve 内会自动忽略不存在的 id）。
     let delivered = coord
-        .resolve(&request.request_id, decision, request.note.clone())
+        .resolve(&request.request_id, decision.clone(), request.note.clone())
         .await;
 
-    // 3) 广播事件让所有打开的面板刷新。
+    // 3) escalation 副作用（创建/拒绝 follow-up）必须在 broadcast 之前落库，
+    //    这样收到 approval-resolved 的面板刷新历史时能看到系统消息。
+    let mut side_effect = EscalationSideEffect::default();
+    let mut side_effect_error: Option<String> = None;
+    if won {
+        match apply_escalation_side_effect(&app, &row, &decision) {
+            Ok(side) => side_effect = side,
+            Err(err) => {
+                tracing::warn!(
+                    request_id = %request.request_id,
+                    mission_id = %row.mission_id,
+                    error = %err,
+                    "escalation approval side effect failed"
+                );
+                side_effect_error = Some(err);
+            }
+        }
+    }
+
+    // 4) 广播事件让所有打开的面板刷新。
     let _ = app.emit(
         "approval-resolved",
         serde_json::json!({
@@ -151,12 +246,22 @@ pub async fn resolve_approval(
             "status": final_status,
             "decided_by": "user",
             "note": request.note,
+            "kind": row.kind,
+            "mission_id": row.mission_id,
         }),
     );
+
+    if let Some(err) = side_effect_error {
+        return Err(format!("Approval resolved but follow-up handling failed: {err}"));
+    }
 
     Ok(ResolveApprovalResponse {
         delivered,
         final_status,
+        kind: row.kind,
+        mission_id: row.mission_id,
+        child_mission_id: side_effect.child_mission_id,
+        repo_path: side_effect.repo_path,
     })
 }
 
@@ -207,6 +312,16 @@ pub async fn resolve_all_approvals(
         coord
             .resolve(&row.id, decision.clone(), request.note.clone())
             .await;
+        if won {
+            if let Err(err) = apply_escalation_side_effect(&app, &row, &decision) {
+                tracing::warn!(
+                    request_id = %row.id,
+                    mission_id = %row.mission_id,
+                    error = %err,
+                    "escalation approval side effect failed in resolve_all"
+                );
+            }
+        }
         let _ = app.emit(
             "approval-resolved",
             serde_json::json!({
@@ -214,6 +329,8 @@ pub async fn resolve_all_approvals(
                 "status": decision.as_db_status(),
                 "decided_by": "user",
                 "note": request.note,
+                "kind": row.kind,
+                "mission_id": row.mission_id,
             }),
         );
     }

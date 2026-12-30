@@ -49,7 +49,7 @@ export function DefectPanel({ defects, tasks, onFocusTask, onDismiss }: DefectPa
   if (defects.length === 0) return null;
 
   return (
-    <div className={styles.panel}>
+    <div className={styles.panel} data-component="DefectPanel">
       <div className={styles.header}>
         <button
           className={styles.collapseBtn}

@@ -63,7 +63,13 @@ export function EvaluatorAnnotation({
   }, [annotation.id, onStatusChange]);
 
   if (status === "dismissed" && dismissing) {
-    return <div className={`${styles.container} ${severityClass} ${styles.fadeOut}`} />;
+    return (
+      <div
+        className={`${styles.container} ${severityClass} ${styles.fadeOut}`}
+        data-component="EvaluatorAnnotation"
+        data-annotation-id={annotation.id}
+      />
+    );
   }
 
   if (status === "dismissed") {
@@ -71,7 +77,11 @@ export function EvaluatorAnnotation({
   }
 
   return (
-    <div className={`${styles.container} ${severityClass}`}>
+    <div
+      className={`${styles.container} ${severityClass}`}
+      data-component="EvaluatorAnnotation"
+      data-annotation-id={annotation.id}
+    >
       <div className={styles.header}>
         <div className={styles.tags}>
           <AnnotationTag type={annotation.type} severity={annotation.severity} />

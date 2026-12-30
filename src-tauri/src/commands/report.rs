@@ -257,7 +257,7 @@ mod tests {
     #[test]
     fn validate_export_path_accepts_md_in_existing_dir() {
         let tmp = std::env::temp_dir();
-        let p = tmp.join("miragenty_report.md");
+        let p = tmp.join("agent_swarm_report.md");
         assert!(validate_export_path(&p).is_ok());
     }
 
@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn validate_export_path_rejects_nonexistent_parent() {
-        let p = PathBuf::from("/tmp/miragenty_definitely_does_not_exist_xyz_abc/r.md");
+        let p = PathBuf::from("/tmp/agent_swarm_definitely_does_not_exist_xyz_abc/r.md");
         let err = validate_export_path(&p).unwrap_err();
         assert!(err.contains("parent directory"), "got: {}", err);
     }

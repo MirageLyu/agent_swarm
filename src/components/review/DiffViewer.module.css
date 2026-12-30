@@ -17,6 +17,11 @@
 }
 
 .filePath {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--text-sm);
   font-family: var(--font-mono);
   color: var(--color-text-primary);

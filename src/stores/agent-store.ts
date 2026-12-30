@@ -96,6 +96,9 @@ export interface Agent {
   /// Reasoning 起始毫秒时间戳（performance.now() / Date.now() 任意一致即可）。
   /// 收到第一个 reasoning_delta 时设置，收到 text_delta / 终态时重置 null。
   reasoningStartedAt: number | null;
+  /// 当前 thinking 阶段累计收到的字符总数。reasoningBuffer 只保留尾部片段
+  /// 以限制内存，所以 ThinkingIndicator 的字符计数必须读这个累计值。
+  reasoningChars: number;
   /// Single-Agent Uplift Phase 1.2: agent 自维护的 todo 列表。
   /// 由后端 todo_update 事件 / list_agent_todos 命令同步刷新。
   /// 没用过 TodoWriteTool 的 agent 始终为 []，前端用空数组表示"不显示 panel"。
@@ -149,6 +152,19 @@ interface AgentState {
   markQuestionResolved: (sessionId: string) => void;
 }
 
+/// 流式文本缓冲上限（字符，保留尾部）。长 step 可能连续输出 32k+ token，
+/// 如果无上限拼接并在终端整段渲染，WebKit 每帧都要为整块文本重新分配
+/// WebCore 字符串并触发布局，实测能把 WebContent 内存推到 16GB 被系统杀掉
+/// （表现为白屏）。完整文本仍在后端 assistant_text / 事件里，展示只需尾部。
+const STREAM_BUF_MAX = 32 * 1024;
+/// reasoning 内容前端只用来展示字符数，不渲染正文；同样加尾部上限。
+const REASONING_BUF_MAX = 8 * 1024;
+
+function appendTail(current: string, chunk: string, max: number): string {
+  const next = current + chunk;
+  return next.length > max ? next.slice(next.length - max) : next;
+}
+
 export const useAgentStore = create<AgentState>((set) => ({
   agents: {},
   activeAgentId: null,
@@ -193,7 +209,10 @@ export const useAgentStore = create<AgentState>((set) => ({
       return {
         agents: {
           ...s.agents,
-          [agentId]: { ...agent, streamBuffer: agent.streamBuffer + content },
+          [agentId]: {
+            ...agent,
+            streamBuffer: appendTail(agent.streamBuffer, content, STREAM_BUF_MAX),
+          },
         },
       };
     }),
@@ -219,7 +238,8 @@ export const useAgentStore = create<AgentState>((set) => ({
           ...s.agents,
           [agentId]: {
             ...agent,
-            reasoningBuffer: agent.reasoningBuffer + content,
+            reasoningBuffer: appendTail(agent.reasoningBuffer, content, REASONING_BUF_MAX),
+            reasoningChars: (agent.reasoningChars ?? 0) + content.length,
             reasoningStartedAt: agent.reasoningStartedAt ?? Date.now(),
           },
         },
@@ -230,11 +250,22 @@ export const useAgentStore = create<AgentState>((set) => ({
     set((s) => {
       const agent = s.agents[agentId];
       if (!agent) return s;
-      if (!agent.reasoningBuffer && agent.reasoningStartedAt === null) return s;
+      if (
+        !agent.reasoningBuffer &&
+        !agent.reasoningChars &&
+        agent.reasoningStartedAt === null
+      ) {
+        return s;
+      }
       return {
         agents: {
           ...s.agents,
-          [agentId]: { ...agent, reasoningBuffer: "", reasoningStartedAt: null },
+          [agentId]: {
+            ...agent,
+            reasoningBuffer: "",
+            reasoningChars: 0,
+            reasoningStartedAt: null,
+          },
         },
       };
     }),
@@ -335,6 +366,7 @@ export const useAgentStore = create<AgentState>((set) => ({
             shellBuffer: isTerminal ? "" : existing.shellBuffer,
             reasoningBuffer: isTerminal ? "" : existing.reasoningBuffer,
             reasoningStartedAt: isTerminal ? null : existing.reasoningStartedAt,
+            reasoningChars: isTerminal ? 0 : (existing.reasoningChars ?? 0),
             // todos 走 list_agent_todos / todo_update 单独 hydrate；这里保留 existing
             // 避免闪烁；新 agent 初始为空数组（来自上面构造）。
             todos: existing.todos,
@@ -345,6 +377,7 @@ export const useAgentStore = create<AgentState>((set) => ({
             todos: a.todos ?? [],
             reasoningBuffer: a.reasoningBuffer ?? "",
             reasoningStartedAt: a.reasoningStartedAt ?? null,
+            reasoningChars: a.reasoningChars ?? 0,
           };
         }
       }

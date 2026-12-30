@@ -9,7 +9,7 @@
 
 ## 1. 功能概述
 
-为 Miragenty Coding Agent 新增开发团队使用的本地 benchmark/evaluation harness，支持导入 GA-Technical-Report 风格数据集，创建并执行 Coding Agent benchmark run，采集 task completion、token efficiency 和 tool-use efficiency 指标，并提供后端/测试层 summary、compare、export 能力。该能力不进入产品前端导航，不影响终端用户产品界面。
+为 AgentSwarm Coding Agent 新增开发团队使用的本地 benchmark/evaluation harness，支持导入 GA-Technical-Report 风格数据集，创建并执行 Coding Agent benchmark run，采集 task completion、token efficiency 和 tool-use efficiency 指标，并提供后端/测试层 summary、compare、export 能力。该能力不进入产品前端导航，不影响终端用户产品界面。
 
 首版支持：
 
@@ -56,7 +56,7 @@
 
 1. 根据 run 的 case ids 读取 case。
 2. 每个 case 在 benchmark workspace root 下创建独立目录。
-3. 复制 case assets，避免修改 benchmark 源目录或 Miragenty 项目目录。
+3. 复制 case assets，避免修改 benchmark 源目录或 AgentSwarm 项目目录。
 4. 创建 benchmark agent 记录。
 5. 复用 `AgentEngine::run_with_options` 执行 Coding Agent。
 6. 保存 final response 到 workspace。

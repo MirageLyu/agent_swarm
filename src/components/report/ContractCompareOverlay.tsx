@@ -18,7 +18,7 @@ export function ContractCompareOverlay({ contract, onClose }: Props) {
   const { t } = useTranslation("report");
   if (!contract) {
     return (
-      <aside className={styles.overlay}>
+      <aside className={styles.overlay} data-component="ContractCompareOverlay">
         <Header onClose={onClose} />
         <div className={styles.empty}>{t("contractCompare.noContractBody")}</div>
       </aside>
@@ -35,7 +35,7 @@ export function ContractCompareOverlay({ contract, onClose }: Props) {
   }
 
   return (
-    <aside className={styles.overlay}>
+    <aside className={styles.overlay} data-component="ContractCompareOverlay">
       <Header onClose={onClose} />
 
       <div className={styles.metaRow}>

@@ -32,8 +32,10 @@ export function TaskEditDialog({
     if (task) {
       setTitle(task.title);
       setDescription(task.description);
+      // Reference edges are provenance annotations, not editable producer
+      // dependencies; the backend preserves them when producer edges change.
       const currentDeps = dependencies
-        .filter((d) => d.task_id === task.id)
+        .filter((d) => d.task_id === task.id && d.kind !== "reference")
         .map((d) => d.depends_on);
       setSelectedDeps(new Set(currentDeps));
     }
@@ -60,7 +62,7 @@ export function TaskEditDialog({
     <Dialog.Root open={open} onOpenChange={(v) => !v && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className={styles.overlay} />
-        <Dialog.Content className={styles.content}>
+        <Dialog.Content className={styles.content} data-component="TaskEditDialog">
           <Dialog.Title className={styles.title}>{t("taskDialog.editTitle")}</Dialog.Title>
           <div className={styles.field}>
             <label className={styles.label}>{t("taskDialog.fieldTitle")}</label>
@@ -166,7 +168,7 @@ export function AddTaskDialog({
     <Dialog.Root open={open} onOpenChange={(v) => !v && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className={styles.overlay} />
-        <Dialog.Content className={styles.content}>
+        <Dialog.Content className={styles.content} data-component="TaskEditDialog">
           <Dialog.Title className={styles.title}>{t("taskDialog.addTitle")}</Dialog.Title>
           <div className={styles.field}>
             <label className={styles.label}>{t("taskDialog.fieldTitle")}</label>

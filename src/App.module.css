@@ -6,7 +6,7 @@
 }
 
 .sidebarSlot {
-  width: 64px;
+  width: var(--sidebar-width);
   flex-shrink: 0;
   position: relative;
   z-index: 10;

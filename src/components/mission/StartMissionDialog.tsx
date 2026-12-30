@@ -70,7 +70,7 @@ export function StartMissionDialog({
     <Dialog.Root open={isOpen} onOpenChange={(v) => !v && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className={styles.overlay} />
-        <Dialog.Content className={styles.content}>
+        <Dialog.Content className={styles.content} data-component="StartMissionDialog">
           <Dialog.Title className={styles.title}>{t("startDialog.title")}</Dialog.Title>
           <p className={styles.subtitle}>
             {t("startDialog.subtitle")}
@@ -87,7 +87,7 @@ export function StartMissionDialog({
                   setError(null);
                 }}
                 onWheel={handlePathWheel}
-                placeholder="~/miragenty-workspaces/..."
+                placeholder="~/agent_swarm-workspaces/..."
               />
               <Button variant="secondary" size="sm" onClick={handleBrowse}>
                 {t("startDialog.browse")}

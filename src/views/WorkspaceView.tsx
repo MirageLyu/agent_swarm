@@ -57,26 +57,61 @@ function toAgentStatus(raw: string): AgentStatus {
 
 type ViewMode = "grid" | "list" | "focus";
 
-export function WorkspaceView() {
+interface WorkspaceViewProps {
+  /** Phase 3: MissionWorkspace Running stage 绑定的 mission（单一上下文）。 */
+  missionId?: string;
+}
+
+export function WorkspaceView({ missionId }: WorkspaceViewProps = {}) {
   const { t } = useTranslation("workspace");
-  const {
-    agents,
-    activeAgentId,
-    filterMissionId,
-    setActiveAgent,
-    setFilterMissionId,
-    addAgent,
-    updateAgent,
-    appendEvent,
-    appendShell,
-    hydrateAgents,
-    hydrateEvents,
-  } = useAgentStore();
+  // 细粒度 selector：避免 sidebarAgents / todos / resolvedQuestionSessions
+  // 等无关字段变化时把整个 WorkspaceView 重渲染一遍。
+  const agents = useAgentStore((s) => s.agents);
+  const activeAgentId = useAgentStore((s) => s.activeAgentId);
+  const filterMissionId = useAgentStore((s) => s.filterMissionId);
+  const setActiveAgent = useAgentStore((s) => s.setActiveAgent);
+  const setFilterMissionId = useAgentStore((s) => s.setFilterMissionId);
+  const addAgent = useAgentStore((s) => s.addAgent);
+  const updateAgent = useAgentStore((s) => s.updateAgent);
+  const appendEvent = useAgentStore((s) => s.appendEvent);
+  const appendShell = useAgentStore((s) => s.appendShell);
+  const hydrateAgents = useAgentStore((s) => s.hydrateAgents);
+  const hydrateEvents = useAgentStore((s) => s.hydrateEvents);
 
   const workspaceMode = useUiStore((s) => s.workspaceMode);
   const setWorkspaceMode = useUiStore((s) => s.setWorkspaceMode);
 
-  const { missions, updateTaskLocal, updateMissionStatus } = useTaskStore();
+  // 事件回调里 addAgent 需要写入当前 filter，用 ref 避免订阅闭包固化旧值。
+  const filterMissionRef = useRef(filterMissionId);
+  filterMissionRef.current = filterMissionId;
+
+  // Phase 3: Running stage 固定过滤到当前 mission。
+  // 独立 Workspace（无 missionId）首次挂载时清掉上次 Running stage 遗留的过滤；
+  // 之后用户在下拉里主动选中的 mission 过滤不能被这个 effect 覆盖。
+  const filterInitializedRef = useRef(false);
+  useEffect(() => {
+    if (missionId) {
+      if (filterMissionId !== missionId) setFilterMissionId(missionId);
+      filterInitializedRef.current = true;
+      return;
+    }
+    if (!filterInitializedRef.current) {
+      filterInitializedRef.current = true;
+      if (filterMissionId) setFilterMissionId(null);
+    }
+  }, [missionId, filterMissionId, setFilterMissionId]);
+
+  const handleBackToDag = useCallback(() => {
+    if (!filterMissionId) return;
+    useTaskStore.getState().selectMission(filterMissionId);
+    const ui = useUiStore.getState();
+    ui.setMissionStage("dag");
+    ui.setActiveView("missions");
+  }, [filterMissionId]);
+
+  const missions = useTaskStore((s) => s.missions);
+  const updateTaskLocal = useTaskStore((s) => s.updateTaskLocal);
+  const updateMissionStatus = useTaskStore((s) => s.updateMissionStatus);
   const [costSummary, setCostSummary] = useState<MissionCostSummary>({
     total_cost: 0,
     total_input_tokens: 0,
@@ -125,6 +160,7 @@ export function WorkspaceView() {
           shellBuffer: "",
           reasoningBuffer: "",
           reasoningStartedAt: null,
+          reasoningChars: 0,
           todos: [],
         }));
         hydrateAgents(hydrated);
@@ -143,30 +179,21 @@ export function WorkspaceView() {
     commands.getMissionCostSummary(filterMissionId).then(setCostSummary).catch(() => {});
   }, [filterMissionId]);
 
-  // Load events for the focused agent (focus/list mode)
-  useEffect(() => {
-    if (!activeAgentId) return;
-    const agent = agents[activeAgentId];
-    if (agent && agent.events.length === 0 && agent.status !== "running") {
-      commands.getAgentEvents(activeAgentId).then((events) => {
-        const mapped: AgentEvent[] = events.map((e) => ({
-          id: e.id,
-          agentId: e.agent_id,
-          step: e.step,
-          kind: e.kind as AgentEvent["kind"],
-          content: e.content,
-          meta: parseMeta(e.meta),
-          timestamp: e.created_at,
-        }));
-        hydrateEvents(activeAgentId, mapped);
-      }).catch(() => {});
-    }
-  }, [activeAgentId, agents, hydrateEvents]);
-
-  // Auto-load events for all non-running agents so grid cards aren't empty
+  // Auto-load events for all non-running agents so grid cards aren't empty.
+  //
+  // 用 hydrationKey 当依赖而不是整个 `agents`：流式输出期间 agents 每帧都变，
+  // 直接依赖 agents 会每帧遍历 + 重复跑 effect。ref 守卫还避免「后端返回 0 条
+  // 事件时 hydrateEvents 又写回空数组 → effect 重跑 → 无限 IPC 循环」。
+  const hydrationKey = useMemo(
+    () =>
+      Object.values(agents)
+        .map((a) => `${a.id}:${a.status}:${a.events.length}`)
+        .join("|"),
+    [agents],
+  );
   const hydratedAgentIdsRef = useRef(new Set<string>());
   useEffect(() => {
-    const agentList = Object.values(agents);
+    const agentList = Object.values(useAgentStore.getState().agents);
     for (const agent of agentList) {
       if (
         agent.events.length === 0 &&
@@ -188,14 +215,14 @@ export function WorkspaceView() {
         }).catch(() => {});
       }
     }
-  }, [agents, hydrateEvents]);
+  }, [hydrationKey, hydrateEvents]);
 
   /// Single-Agent Uplift Phase 1.2: hydrate agent_todos。
   /// 第一次见到一个 agent 就拉一遍快照（完成态 agent 也要拉，否则刷新后 panel 是空）。
   /// 实时变化通过 todo_update 事件流增量推过来，所以这里不做轮询。
   const hydratedTodoAgentIdsRef = useRef(new Set<string>());
   useEffect(() => {
-    const agentList = Object.values(agents);
+    const agentList = Object.values(useAgentStore.getState().agents);
     const setAgentTodos = useAgentStore.getState().setAgentTodos;
     for (const agent of agentList) {
       if (hydratedTodoAgentIdsRef.current.has(agent.id)) continue;
@@ -218,7 +245,7 @@ export function WorkspaceView() {
         })
         .catch(() => {});
     }
-  }, [agents]);
+  }, [hydrationKey]);
 
   useEffect(() => {
     const unlistenEvent = onAgentEvent((payload: AgentEventPayload) => {
@@ -230,7 +257,7 @@ export function WorkspaceView() {
           id: agentId,
           name: `Agent ${agentId.substring(0, 8)}`,
           taskId: "",
-          missionId: null,
+          missionId: filterMissionRef.current,
           status: "running",
           worktreePath: null,
           currentStep: payload.step,
@@ -242,6 +269,7 @@ export function WorkspaceView() {
           shellBuffer: "",
           reasoningBuffer: "",
           reasoningStartedAt: null,
+          reasoningChars: 0,
           todos: [],
         });
       }
@@ -336,6 +364,7 @@ export function WorkspaceView() {
       // 真正的产出（文件改动、tool result）都在 events 里有持久化记录，影响最小。
       if (payload.kind === "checkpoint" || payload.kind === "error") {
         updates.reasoningBuffer = "";
+        updates.reasoningChars = 0;
         updates.reasoningStartedAt = null;
         flushStreamNow(agentId);
         dropStreamQueue(agentId);
@@ -349,6 +378,7 @@ export function WorkspaceView() {
         dropStreamQueue(agentId);
         updates.streamBuffer = "";
         updates.reasoningBuffer = "";
+        updates.reasoningChars = 0;
         updates.reasoningStartedAt = null;
       }
 
@@ -369,7 +399,12 @@ export function WorkspaceView() {
       }
       // 第一个 text_delta 抵达 → 思考结束，清掉占位卡再走打字机。
       const agent = useAgentStore.getState().agents[payload.agent_id];
-      if (agent && (agent.reasoningBuffer || agent.reasoningStartedAt !== null)) {
+      if (
+        agent &&
+        (agent.reasoningBuffer ||
+          agent.reasoningChars > 0 ||
+          agent.reasoningStartedAt !== null)
+      ) {
         useAgentStore.getState().clearReasoning(payload.agent_id);
       }
       // 智能打字机：小 chunk 同步零延迟（真流式 provider 不损体验），
@@ -402,7 +437,7 @@ export function WorkspaceView() {
           id: payload.agent_id,
           name: `Agent ${payload.agent_id.substring(0, 8)}`,
           taskId: payload.task_id,
-          missionId: null,
+          missionId: filterMissionRef.current,
           status: "running",
           worktreePath: payload.worktree_path,
           currentStep: 0,
@@ -414,6 +449,7 @@ export function WorkspaceView() {
           shellBuffer: "",
           reasoningBuffer: "",
           reasoningStartedAt: null,
+          reasoningChars: 0,
           todos: [],
         });
       }
@@ -451,10 +487,17 @@ export function WorkspaceView() {
   const filteredAgents = useMemo(() => {
     const all = Object.values(agents);
     if (!filterMissionId) return all;
-    return all.filter((a) => a.missionId === filterMissionId || a.taskId !== "");
+    // 只展示真正属于该 mission 的 Agent。旧实现的 `|| a.taskId !== ""` 会把
+    // 所有带 taskId 的 Agent（甚至其他 mission 的）都混进来。
+    return all.filter((a) => a.missionId === filterMissionId);
   }, [agents, filterMissionId]);
 
-  const activeAgent = activeAgentId ? agents[activeAgentId] : null;
+  // focus 模式必须和 grid/list 使用同一份过滤结果：activeAgentId 可能已被清空、
+  // 或仍指向被过滤掉的 Agent，此时回退到 filteredAgents 的第一个，避免渲染空壳。
+  const focusAgent =
+    workspaceMode === "focus"
+      ? filteredAgents.find((a) => a.id === activeAgentId) ?? filteredAgents[0] ?? null
+      : null;
 
   const hasRunningAgents = useMemo(
     () => filteredAgents.some((a) => a.status === "running"),
@@ -518,8 +561,18 @@ export function WorkspaceView() {
         setFilterOpen(false);
       }
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setFilterOpen(false);
+      }
+    };
     document.addEventListener("mousedown", handleClick);
-    return () => document.removeEventListener("mousedown", handleClick);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClick);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
   }, [filterOpen]);
 
   const selectedMissionLabel = filterMissionId
@@ -527,50 +580,67 @@ export function WorkspaceView() {
     : t("filterAllAgents");
 
   return (
-    <div className={styles.container}>
+    <div className={styles.container} data-component="WorkspaceView">
       <div className={styles.toolbar}>
         <div className={styles.toolbarLeft}>
-          <div className={styles.filterWrap} ref={filterRef}>
-            <button
-              className={`${styles.filterTrigger} ${filterOpen ? styles.filterTriggerOpen : ""}`}
-              onClick={() => setFilterOpen((v) => !v)}
-              type="button"
-            >
-              <span className={styles.filterLabel}>{selectedMissionLabel}</span>
-              <svg className={styles.filterChevron} width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="2.5,3.5 5,6.5 7.5,3.5" />
-              </svg>
-            </button>
-            {filterOpen && (
-              <div className={styles.filterDropdown}>
-                <button
-                  className={`${styles.filterOption} ${!filterMissionId ? styles.filterOptionActive : ""}`}
-                  onClick={() => { setFilterMissionId(null); setFilterOpen(false); }}
-                  type="button"
-                >
-                  {t("filterAllAgents")}
-                </button>
-                {missions.map((m) => (
+          {missionId ? (
+            <span className={styles.filterLabel}>{selectedMissionLabel}</span>
+          ) : (
+            <div className={styles.filterWrap} ref={filterRef}>
+              <button
+                className={`${styles.filterTrigger} ${filterOpen ? styles.filterTriggerOpen : ""}`}
+                onClick={() => setFilterOpen((v) => !v)}
+                aria-expanded={filterOpen}
+                aria-haspopup="listbox"
+                type="button"
+              >
+                <span className={styles.filterLabel}>{selectedMissionLabel}</span>
+                <svg className={styles.filterChevron} width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="2.5,3.5 5,6.5 7.5,3.5" />
+                </svg>
+              </button>
+              {filterOpen && (
+                <div className={styles.filterDropdown}>
                   <button
-                    key={m.id}
-                    className={`${styles.filterOption} ${filterMissionId === m.id ? styles.filterOptionActive : ""}`}
-                    onClick={() => { setFilterMissionId(m.id); setFilterOpen(false); }}
+                    className={`${styles.filterOption} ${!filterMissionId ? styles.filterOptionActive : ""}`}
+                    onClick={() => { setFilterMissionId(null); setFilterOpen(false); }}
                     type="button"
                   >
-                    <span className={styles.filterOptionTitle}>{m.title}</span>
-                    <span className={styles.filterOptionStatus}>{m.status}</span>
+                    {t("filterAllAgents")}
                   </button>
-                ))}
-              </div>
-            )}
-          </div>
+                  {missions.map((m) => (
+                    <button
+                      key={m.id}
+                      className={`${styles.filterOption} ${filterMissionId === m.id ? styles.filterOptionActive : ""}`}
+                      onClick={() => { setFilterMissionId(m.id); setFilterOpen(false); }}
+                      type="button"
+                    >
+                      <span className={styles.filterOptionTitle}>{m.title}</span>
+                      <span className={styles.filterOptionStatus}>{m.status}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className={styles.segmentedControl}>
             {viewModes.map((vm) => (
               <button
                 key={vm.mode}
+                type="button"
                 className={`${styles.segBtn} ${workspaceMode === vm.mode ? styles.segBtnActive : ""}`}
-                onClick={() => setWorkspaceMode(vm.mode)}
+                aria-pressed={workspaceMode === vm.mode}
+                onClick={() => {
+                  if (vm.mode === "focus") {
+                    const current = activeAgentId
+                      ? filteredAgents.find((a) => a.id === activeAgentId)
+                      : undefined;
+                    const target = current ?? filteredAgents[0];
+                    if (target) setActiveAgent(target.id);
+                  }
+                  setWorkspaceMode(vm.mode);
+                }}
               >
                 {vm.label}
               </button>
@@ -584,9 +654,14 @@ export function WorkspaceView() {
 
         <div className={styles.toolbarRight}>
           {filterMissionId && (
-            <Button variant="ghost" size="sm" onClick={handleLoadHistory}>
-              {t("loadHistory")}
-            </Button>
+            <>
+              <Button variant="ghost" size="sm" onClick={handleLoadHistory}>
+                {t("loadHistory")}
+              </Button>
+              <Button variant="ghost" size="sm" onClick={handleBackToDag}>
+                {t("backToDag")}
+              </Button>
+            </>
           )}
         </div>
       </div>
@@ -613,17 +688,17 @@ export function WorkspaceView() {
             {filterMissionId ? t("emptyForMission") : t("emptyAll")}
           </p>
         </div>
-      ) : workspaceMode === "focus" && activeAgent ? (
+      ) : workspaceMode === "focus" && focusAgent ? (
         <div className={styles.focusContainer}>
           <button className={styles.backBtn} onClick={handleBackToGrid}>
             &larr; {t("back")}
           </button>
           <div className={styles.focusPane}>
             <AgentTerminalPane
-              agent={activeAgent}
-              taskTitle={taskTitleMap[activeAgent.taskId]}
+              agent={focusAgent}
+              taskTitle={taskTitleMap[focusAgent.taskId]}
               menuSlot={
-                <AgentPaneMenu agent={activeAgent} />
+                <AgentPaneMenu agent={focusAgent} />
               }
             />
           </div>

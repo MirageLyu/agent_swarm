@@ -109,13 +109,13 @@ Some(PreflightMessageInfo {
 
 - [ ] **Step 4: Build and verify compilation**
 
-Run: `cd /Volumes/T7/Miragenty/src-tauri && cargo build 2>&1 | tail -5`
+Run: `cd /Volumes/T7/AgentSwarm/src-tauri && cargo build 2>&1 | tail -5`
 Expected: `Finished` without errors
 
 - [ ] **Step 5: Commit**
 
 ```bash
-cd /Volumes/T7/Miragenty && git add src-tauri/src/commands/preflight.rs && git commit -m "feat(preflight): add reasoning to done payload and stored_msgs persistence"
+cd /Volumes/T7/AgentSwarm && git add src-tauri/src/commands/preflight.rs && git commit -m "feat(preflight): add reasoning to done payload and stored_msgs persistence"
 ```
 
 ---
@@ -256,13 +256,13 @@ export function PreflightChat({
 
 - [ ] **Step 5: Verify TypeScript compilation**
 
-Run: `cd /Volumes/T7/Miragenty && npx tsc --noEmit 2>&1 | head -20`
+Run: `cd /Volumes/T7/AgentSwarm && npx tsc --noEmit 2>&1 | head -20`
 Expected: No errors related to the changes above
 
 - [ ] **Step 6: Commit**
 
 ```bash
-cd /Volumes/T7/Miragenty && git add src/ipc/commands.ts src/views/PreflightView.tsx src/components/preflight/PreflightChat.tsx && git commit -m "feat(preflight): add reasoning streaming state to frontend"
+cd /Volumes/T7/AgentSwarm && git add src/ipc/commands.ts src/views/PreflightView.tsx src/components/preflight/PreflightChat.tsx && git commit -m "feat(preflight): add reasoning streaming state to frontend"
 ```
 
 ---
@@ -387,13 +387,13 @@ export function ReasoningPanel({
 
 - [ ] **Step 3: Verify TypeScript compilation**
 
-Run: `cd /Volumes/T7/Miragenty && npx tsc --noEmit 2>&1 | head -20`
+Run: `cd /Volumes/T7/AgentSwarm && npx tsc --noEmit 2>&1 | head -20`
 Expected: No errors
 
 - [ ] **Step 4: Commit**
 
 ```bash
-cd /Volumes/T7/Miragenty && git add src/components/preflight/ReasoningPanel.tsx src/components/preflight/ReasoningPanel.module.css && git commit -m "feat(preflight): add collapsible reasoning panel component"
+cd /Volumes/T7/AgentSwarm && git add src/components/preflight/ReasoningPanel.tsx src/components/preflight/ReasoningPanel.module.css && git commit -m "feat(preflight): add collapsible reasoning panel component"
 ```
 
 ---
@@ -534,13 +534,13 @@ const showTypingIndicator = (streaming && !streamingText && !streamingReasoning)
 
 - [ ] **Step 5: Verify TypeScript compilation**
 
-Run: `cd /Volumes/T7/Miragenty && npx tsc --noEmit 2>&1 | head -20`
+Run: `cd /Volumes/T7/AgentSwarm && npx tsc --noEmit 2>&1 | head -20`
 Expected: No errors
 
 - [ ] **Step 6: Commit**
 
 ```bash
-cd /Volumes/T7/Miragenty && git add src/components/preflight/ChatMessage.tsx src/components/preflight/PreflightChat.tsx && git commit -m "feat(preflight): integrate reasoning panel into chat bubbles"
+cd /Volumes/T7/AgentSwarm && git add src/components/preflight/ChatMessage.tsx src/components/preflight/PreflightChat.tsx && git commit -m "feat(preflight): integrate reasoning panel into chat bubbles"
 ```
 
 ---
@@ -695,13 +695,13 @@ Update the streaming `<Markdown>`:
 
 - [ ] **Step 6: Verify TypeScript compilation**
 
-Run: `cd /Volumes/T7/Miragenty && npx tsc --noEmit 2>&1 | head -20`
+Run: `cd /Volumes/T7/AgentSwarm && npx tsc --noEmit 2>&1 | head -20`
 Expected: No errors
 
 - [ ] **Step 7: Commit**
 
 ```bash
-cd /Volumes/T7/Miragenty && git add src/components/preflight/markdown-shared.module.css src/components/preflight/ChatMessage.module.css src/components/preflight/PreflightChat.module.css src/components/preflight/ChatMessage.tsx src/components/preflight/PreflightChat.tsx && git commit -m "fix(preflight): add markdown table CSS with horizontal scroll"
+cd /Volumes/T7/AgentSwarm && git add src/components/preflight/markdown-shared.module.css src/components/preflight/ChatMessage.module.css src/components/preflight/PreflightChat.module.css src/components/preflight/ChatMessage.tsx src/components/preflight/PreflightChat.tsx && git commit -m "fix(preflight): add markdown table CSS with horizontal scroll"
 ```
 
 ---
@@ -757,13 +757,13 @@ planner::preflight_chat(
 
 - [ ] **Step 3: Build and verify compilation**
 
-Run: `cd /Volumes/T7/Miragenty/src-tauri && cargo build 2>&1 | tail -5`
+Run: `cd /Volumes/T7/AgentSwarm/src-tauri && cargo build 2>&1 | tail -5`
 Expected: `Finished` without errors
 
 - [ ] **Step 4: Commit**
 
 ```bash
-cd /Volumes/T7/Miragenty && git add src-tauri/src/commands/preflight.rs && git commit -m "feat(preflight): model tiering — flash for rounds 1-2, pro for 3+"
+cd /Volumes/T7/AgentSwarm && git add src-tauri/src/commands/preflight.rs && git commit -m "feat(preflight): model tiering — flash for rounds 1-2, pro for 3+"
 ```
 
 ---
@@ -774,17 +774,17 @@ cd /Volumes/T7/Miragenty && git add src-tauri/src/commands/preflight.rs && git c
 
 - [ ] **Step 1: Run Rust tests**
 
-Run: `cd /Volumes/T7/Miragenty/src-tauri && cargo test --lib 2>&1 | tail -15`
+Run: `cd /Volumes/T7/AgentSwarm/src-tauri && cargo test --lib 2>&1 | tail -15`
 Expected: All tests pass
 
 - [ ] **Step 2: Run TypeScript type check**
 
-Run: `cd /Volumes/T7/Miragenty && npx tsc --noEmit 2>&1 | head -20`
+Run: `cd /Volumes/T7/AgentSwarm && npx tsc --noEmit 2>&1 | head -20`
 Expected: No errors (may have pre-existing errors unrelated to these changes)
 
 - [ ] **Step 3: Run frontend tests**
 
-Run: `cd /Volumes/T7/Miragenty && npx vitest run 2>&1 | tail -15`
+Run: `cd /Volumes/T7/AgentSwarm && npx vitest run 2>&1 | tail -15`
 Expected: All tests pass (specifically `preflight-perf.test.ts`)
 
 - [ ] **Step 4: Manual test checklist**
@@ -801,5 +801,5 @@ Expected: All tests pass (specifically `preflight-perf.test.ts`)
 - [ ] **Step 5: Commit (if any final fixes needed)**
 
 ```bash
-cd /Volumes/T7/Miragenty && git add -A && git commit -m "chore(preflight): final verification fixes"
+cd /Volumes/T7/AgentSwarm && git add -A && git commit -m "chore(preflight): final verification fixes"
 ```

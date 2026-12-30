@@ -2,6 +2,9 @@ import { describe, it, expect } from "vitest";
 import {
   computeDagLayout,
   computeDefectOverlay,
+  computeReferenceOverlay,
+  translateEdgeEndpoints,
+  reduceTransitiveDependencies,
   NODE_WIDTH,
   NODE_HEIGHT,
 } from "./dag-layout";
@@ -278,5 +281,177 @@ describe("defect overlay (返工闭环)", () => {
     computeDefectOverlay([makeDefect()], before.nodes);
     const after = computeDagLayout([makeTask("T1"), makeTask("T2")], [makeDep("T1", "T2")]);
     expect(after).toEqual(before);
+  });
+});
+
+describe("DAG transitive reduction", () => {
+  it("drops shortcut edge implied by a longer path", () => {
+    // A -> B -> C and A -> C: A -> C is redundant.
+    const deps = [
+      makeDep("A", "B"),
+      makeDep("B", "C"),
+      makeDep("A", "C"),
+    ];
+    const { dependencies, redundant } = reduceTransitiveDependencies(deps);
+    expect(dependencies.map((d) => `${d.depends_on}->${d.task_id}`).sort()).toEqual([
+      "A->B",
+      "B->C",
+    ]);
+    expect(redundant.map((d) => `${d.depends_on}->${d.task_id}`)).toEqual(["A->C"]);
+  });
+
+  it("picks one direct predecessor when two paths overlap", () => {
+    // C depends on both A and B, and B depends on A. The direct A -> C edge is
+    // implied by A -> B -> C, so it is the shortcut; B -> C stays.
+    const deps = [
+      makeDep("A", "B"),
+      makeDep("A", "C"),
+      makeDep("B", "C"),
+      makeDep("C", "D"),
+    ];
+    const { dependencies, redundant } = reduceTransitiveDependencies(deps);
+    expect(dependencies.length).toBe(3);
+    expect(redundant.map((d) => `${d.depends_on}->${d.task_id}`)).toEqual(["A->C"]);
+  });
+
+  it("handles diamond plus transitive shortcut", () => {
+    //      A
+    //     / \
+    //    B   C
+    //     \ / \
+    //      D   E
+    //      \  /
+    //       F
+    // plus A -> D and B -> F shortcuts.
+    const deps = [
+      makeDep("A", "B"),
+      makeDep("A", "C"),
+      makeDep("B", "D"),
+      makeDep("C", "D"),
+      makeDep("C", "E"),
+      makeDep("D", "F"),
+      makeDep("E", "F"),
+      makeDep("A", "D"),
+      makeDep("B", "F"),
+    ];
+    const { dependencies, redundant } = reduceTransitiveDependencies(deps);
+    const kept = dependencies.map((d) => `${d.depends_on}->${d.task_id}`).sort();
+    expect(kept).toEqual([
+      "A->B", "A->C", "B->D", "C->D", "C->E", "D->F", "E->F",
+    ]);
+    expect(redundant.map((d) => `${d.depends_on}->${d.task_id}`).sort()).toEqual([
+      "A->D", "B->F",
+    ]);
+  });
+
+  it("preserves reference edges untouched", () => {
+    const deps: DependencyInfo[] = [
+      makeDep("A", "B"),
+      makeDep("B", "C"),
+      makeDep("A", "C"),
+      { task_id: "C", depends_on: "A", kind: "reference" },
+    ];
+    const { dependencies, redundant } = reduceTransitiveDependencies(deps);
+    expect(dependencies.filter((d) => d.kind === "reference")).toHaveLength(1);
+    expect(redundant).toHaveLength(1);
+  });
+
+  it("reachability is preserved after reduction", () => {
+    const deps = [
+      makeDep("A", "B"),
+      makeDep("B", "C"),
+      makeDep("C", "D"),
+      makeDep("A", "D"),
+      makeDep("B", "D"),
+    ];
+    const { dependencies } = reduceTransitiveDependencies(deps);
+    const reach = (from: string, to: string): boolean => {
+      const stack = [from];
+      const seen = new Set<string>();
+      while (stack.length) {
+        const cur = stack.pop()!;
+        if (cur === to) return true;
+        if (seen.has(cur)) continue;
+        seen.add(cur);
+        for (const d of dependencies) {
+          if (d.depends_on === cur && !seen.has(d.task_id)) stack.push(d.task_id);
+        }
+      }
+      return false;
+    };
+    expect(reach("A", "D")).toBe(true);
+    expect(reach("B", "D")).toBe(true);
+    expect(reach("A", "C")).toBe(true);
+  });
+});
+
+describe("DAG reference overlay & routing", () => {
+  it("reference dependencies never change node layers or positions", () => {
+    const tasks = [makeTask("A"), makeTask("B"), makeTask("C")];
+    const producer = [makeDep("A", "B")];
+    const withReference: DependencyInfo[] = [
+      ...producer,
+      { task_id: "C", depends_on: "A", kind: "reference" },
+      { task_id: "C", depends_on: "B", kind: "reference" },
+    ];
+    const a = computeDagLayout(tasks, producer);
+    const b = computeDagLayout(tasks, withReference);
+    expect(b.nodes).toEqual(a.nodes);
+    expect(b.edges.length).toBe(a.edges.length);
+  });
+
+  it("fans reference edges out from a shared trunk", () => {
+    const nodes = computeDagLayout(
+      [makeTask("A"), makeTask("B"), makeTask("C"), makeTask("D")],
+      [makeDep("A", "B"), makeDep("A", "C"), makeDep("A", "D")],
+    ).nodes;
+    const overlay = computeReferenceOverlay(
+      [
+        { task_id: "B", depends_on: "A", kind: "reference" },
+        { task_id: "C", depends_on: "A", kind: "reference" },
+      ],
+      nodes,
+    );
+    expect(overlay).toHaveLength(2);
+    expect(overlay[0].trunkPath).toBeDefined();
+    expect(overlay[0].trunkPath).toBe(overlay[1].trunkPath);
+    expect(overlay[0].path).not.toBe(overlay[1].path);
+  });
+
+  it("does not create reference edges for producer dependencies", () => {
+    const nodes = computeDagLayout([makeTask("A"), makeTask("B")], [makeDep("A", "B")]).nodes;
+    expect(computeReferenceOverlay([makeDep("A", "B")], nodes)).toHaveLength(0);
+  });
+
+  it("long edges carry intermediate routing points so they bypass real nodes", () => {
+    const layout = computeDagLayout(
+      [makeTask("A"), makeTask("B"), makeTask("C")],
+      [makeDep("A", "B"), makeDep("B", "C"), makeDep("A", "C")],
+    );
+    const longEdge = layout.edges.find((e) => e.from === "A" && e.to === "C")!;
+    expect(longEdge.points).toHaveLength(3);
+    const a = layout.nodes.find((n) => n.id === "A")!;
+    const c = layout.nodes.find((n) => n.id === "C")!;
+    expect(longEdge.points[1].x).toBeGreaterThan(a.x + NODE_WIDTH);
+    expect(longEdge.points[1].x).toBeLessThan(c.x);
+  });
+
+  it("dragging endpoints keeps intermediate anchors and rebuilds the path", () => {
+    const layout = computeDagLayout(
+      [makeTask("A"), makeTask("B"), makeTask("C")],
+      [makeDep("A", "B"), makeDep("B", "C"), makeDep("A", "C")],
+    );
+    const edge = layout.edges.find((e) => e.from === "A" && e.to === "C")!;
+    const moved = translateEdgeEndpoints(edge, 10, 20, -5, 7);
+    expect(moved.x1).toBe(edge.x1 + 10);
+    expect(moved.y1).toBe(edge.y1 + 20);
+    expect(moved.x2).toBe(edge.x2 - 5);
+    expect(moved.y2).toBe(edge.y2 + 7);
+    expect(moved.points[1]).toEqual(edge.points[1]);
+    expect(moved.points[0]).toEqual({
+      x: edge.points[0].x + 10,
+      y: edge.points[0].y + 20,
+    });
+    expect(moved.path).not.toBe(edge.path);
   });
 });

@@ -125,7 +125,7 @@ export function ReworkRequestDialog({
     <Dialog.Root open={open} onOpenChange={(v) => !v && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className={styles.overlay} />
-        <Dialog.Content className={styles.content}>
+        <Dialog.Content className={styles.content} data-component="ReworkRequestDialog">
           <Dialog.Title className={styles.title}>{t("rework.title")}</Dialog.Title>
           <Dialog.Description className={styles.description}>
             {t("rework.description", { title: targetTitle })}

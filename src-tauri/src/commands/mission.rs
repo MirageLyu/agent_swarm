@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
 use uuid::Uuid;
@@ -169,7 +170,7 @@ pub struct CreateMissionRequest {
     #[serde(default)]
     pub repo_origin: Option<String>,
     /// from_existing: 必填、必须是已存在目录；
-    /// from_scratch:   可选、留空时由后端按 mission slug 生成 ~/miragenty-workspaces/...
+    /// from_scratch:   可选、留空时由后端按 mission slug 生成 ~/agent_swarm-workspaces/...
     /// 缺省 repo_origin 时此字段被忽略。
     #[serde(default)]
     pub repo_path: Option<String>,
@@ -269,7 +270,7 @@ pub fn create_mission(
             let short_id = &id[..8.min(id.len())];
             let home = dirs::home_dir().ok_or("Cannot determine home directory")?;
             let path = home
-                .join("miragenty-workspaces")
+                .join("agent_swarm-workspaces")
                 .join(format!("{slug}-{short_id}"));
             crate::git::ensure_git_repo(&path)
                 .map_err(|e| format!("Failed to init repo at '{}': {e}", path.display()))?;
@@ -423,6 +424,18 @@ pub async fn plan_mission(
         .map_err(|e| e.to_string())?;
     let mut planner_output = outcome.output;
     let planner_session_id = Some(outcome.session_id);
+
+    // Prune transitive-redundant dependency edges before merge-node injection
+    // so legacy/hand-built plans also persist a minimal DAG.
+    let pruned_edges =
+        crate::dag::reduce_transitive_dependencies(&mut planner_output.tasks);
+    if pruned_edges > 0 {
+        tracing::info!(
+            mission_id = %mission_id,
+            removed = pruned_edges,
+            "Pruned transitive-redundant task dependencies"
+        );
+    }
 
     // Explicit Merge Node v1：见 preflight.rs 同名注释。
     let merge_inject_enabled = {
@@ -811,17 +824,6 @@ pub fn set_task_dependencies(
     db.with_conn(|conn| {
         let tx = conn.unchecked_transaction()?;
 
-        tx.execute(
-            "DELETE FROM task_dependencies WHERE task_id = ?",
-            [&request.task_id],
-        )?;
-        for dep_id in &request.depends_on {
-            tx.execute(
-                "INSERT INTO task_dependencies (task_id, depends_on) VALUES (?, ?)",
-                rusqlite::params![&request.task_id, dep_id],
-            )?;
-        }
-
         // 环检测：在事务内先写后校验，失败回滚。无环检测让用户能通过 UI
         // 静默产生死锁——过去确实发生过，任务永远卡在 pending。
         let mission_id: String = tx.query_row(
@@ -829,6 +831,15 @@ pub fn set_task_dependencies(
             [&request.task_id],
             |row| row.get(0),
         )?;
+
+        // 只保存直接前驱：剔除重复与传递冗余边。
+        crate::dag::replace_task_dependencies(
+            &tx,
+            &mission_id,
+            &request.task_id,
+            &request.depends_on,
+        )?;
+
         queries::assert_acyclic(&tx, &mission_id)?;
 
         tx.commit()?;
@@ -855,12 +866,12 @@ pub fn add_task(app: tauri::AppHandle, request: AddTaskRequest) -> Result<TaskIn
             ],
         )?;
 
-        for dep_id in &request.depends_on {
-            conn.execute(
-                "INSERT INTO task_dependencies (task_id, depends_on) VALUES (?, ?)",
-                rusqlite::params![task_id, dep_id],
-            )?;
-        }
+        crate::dag::replace_task_dependencies(
+            conn,
+            &request.mission_id,
+            &task_id,
+            &request.depends_on,
+        )?;
 
         let created_at: String = conn.query_row(
             "SELECT created_at FROM tasks WHERE id = ?",
@@ -929,7 +940,17 @@ pub fn confirm_mission(app: tauri::AppHandle, mission_id: String) -> Result<(), 
 
         Ok(())
     })
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+
+    // Phase 4: origin Thread 时间线摘要。
+    crate::commands::thread::append_and_emit_mission_event(
+        &app,
+        &mission_id,
+        "mission_planned",
+        "Mission confirmed — tasks are ready to run.",
+        Some(serde_json::json!({ "stage": "planned" })),
+    );
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1246,6 +1267,15 @@ async fn auto_start_mission(
         .start_mission(mission_id, repo_pb, app.clone())
         .map_err(|e| e.to_string())?;
 
+    // Phase 4: origin Thread 时间线摘要。
+    crate::commands::thread::append_and_emit_mission_event(
+        app,
+        mission_id,
+        "mission_started",
+        "Mission started — agents are executing the task DAG.",
+        Some(serde_json::json!({ "stage": "running", "repo_path": repo_path })),
+    );
+
     let _ = app.emit(
         "mission-status-changed",
         MissionStatusChangedPayload {
@@ -1386,8 +1416,31 @@ pub fn import_mission_template(
     let template =
         crate::mission_template::parse_and_validate_yaml(&yaml).map_err(|e| e.to_string())?;
 
-    let (title, description, tasks_with_uuid, dependencies) =
+    let (title, description, tasks_with_uuid, raw_dependencies) =
         crate::mission_template::template_to_db_records(&template);
+
+    // Normalize imported dependency edges too: keep only direct predecessors.
+    let dependencies = {
+        let mut deps_map: HashMap<String, Vec<String>> = tasks_with_uuid
+            .iter()
+            .map(|(uuid, _)| (uuid.clone(), Vec::new()))
+            .collect();
+        for (task_uuid, dep_uuid) in &raw_dependencies {
+            deps_map
+                .entry(task_uuid.clone())
+                .or_default()
+                .push(dep_uuid.clone());
+        }
+        let mut reduced_pairs = Vec::new();
+        for (uuid, _) in &tasks_with_uuid {
+            let deps = deps_map.get(uuid).cloned().unwrap_or_default();
+            let reduced = crate::dag::reduce_dependency_list(&deps, &deps_map);
+            for dep_uuid in reduced {
+                reduced_pairs.push((uuid.clone(), dep_uuid));
+            }
+        }
+        reduced_pairs
+    };
 
     let db = app.state::<crate::db::Database>();
     let mission_id = Uuid::new_v4().to_string();

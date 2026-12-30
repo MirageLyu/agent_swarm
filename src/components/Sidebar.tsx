@@ -1,185 +1,245 @@
-import { useState, useRef, useCallback, useMemo } from "react";
+/**
+ * CodeAgentCLI Desktop Phase 2: 会话式侧栏。
+ *
+ * 一级结构（对标 wireframes.md §1）：
+ * - 顶部：+ New Thread
+ * - Threads：当前 Project 下的 user threads（点击切换 ThreadView）
+ * - Missions：全局 Mission 列表（点击进入 Mission 视图；Phase 3 迁移为 MissionWorkspace）
+ * - 底部：Insights / Settings
+ *
+ * 旧版 64px 图标轨 + hover 展开 + SidebarAgentList 已移除；Agent 列表在 Phase 3
+ * 归入 MissionWorkspace 的 Running stage。
+ */
+import { useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { useUiStore, type ViewId } from "../stores/ui-store";
-import { SidebarAgentList } from "./SidebarAgentList";
+import { commands, onMissionStatusChanged } from "../ipc";
+import type { MissionInfo, MissionStatus, ThreadRow } from "../ipc/commands";
+import { useTaskStore } from "../stores/task-store";
+import { useThreadStore } from "../stores/thread-store";
+import { useUiStore } from "../stores/ui-store";
 import styles from "./Sidebar.module.css";
 
-interface NavItem {
-  id: ViewId;
-  /** i18n key under nav namespace */
-  labelKey: string;
-  icon: React.ReactNode;
+function threadStatusDotClass(status: string): string {
+  if (status === "running" || status === "mission_active" || status === "awaiting_approval") {
+    return styles.dotActive;
+  }
+  if (status === "error") return styles.dotError;
+  return "";
 }
 
-const navItems: NavItem[] = [
-  {
-    id: "missions",
-    labelKey: "missions",
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
-        <rect x="2" y="2" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
-        <rect x="10" y="2" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
-        <rect x="2" y="10" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
-        <rect
-          x="10"
-          y="10"
-          width="6"
-          height="6"
-          rx="1.5"
-          stroke="currentColor"
-          strokeWidth="1.5"
-        />
-      </svg>
-    ),
-  },
-  {
-    id: "workspace",
-    labelKey: "workspace",
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
-        <path
-          d="M3 5.5h12M3 9h12M3 12.5h8"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-        />
-      </svg>
-    ),
-  },
-  {
-    id: "agents",
-    labelKey: "agents",
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
-        <circle cx="9" cy="6" r="3" stroke="currentColor" strokeWidth="1.5" />
-        <path
-          d="M3 15c0-3.3 2.7-6 6-6s6 2.7 6 6"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-        />
-      </svg>
-    ),
-  },
-  {
-    id: "review",
-    labelKey: "review",
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
-        <path
-          d="M3 9.5L7 13.5L15 4.5"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-    ),
-  },
-  {
-    id: "insights",
-    labelKey: "insights",
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
-        <path
-          d="M3 14l4-5 3 3 5-7"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-    ),
-  },
-  {
-    id: "settings",
-    labelKey: "settings",
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
-        <circle cx="9" cy="9" r="2.5" stroke="currentColor" strokeWidth="1.5" />
-        <path
-          d="M9 2v2M9 14v2M2 9h2M14 9h2M4.2 4.2l1.4 1.4M12.4 12.4l1.4 1.4M4.2 13.8l1.4-1.4M12.4 5.6l1.4-1.4"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-        />
-      </svg>
-    ),
-  },
-];
+function missionStatusDotClass(status: MissionStatus | undefined): string {
+  switch (status) {
+    case "running":
+    case "preflight":
+    case "planned":
+      return styles.dotActive;
+    case "completed":
+      return styles.dotSuccess;
+    case "failed":
+      return styles.dotError;
+    default:
+      return "";
+  }
+}
 
-const EXPAND_DELAY = 0;
-const COLLAPSE_DELAY = 0;
+function ThreadListItem({
+  thread,
+  active,
+  onSelect,
+}: {
+  thread: ThreadRow;
+  active: boolean;
+  onSelect: (thread: ThreadRow) => void;
+}) {
+  return (
+    <button
+      className={`${styles.item} ${active ? styles.itemActive : ""}`}
+      onClick={() => onSelect(thread)}
+      title={thread.title}
+    >
+      <span className={styles.itemTitle}>{thread.title}</span>
+      <span className={`${styles.dot} ${threadStatusDotClass(thread.status)}`} />
+    </button>
+  );
+}
 
 export function Sidebar() {
   const { t } = useTranslation("nav");
-  const { activeView, setActiveView } = useUiStore();
-  const [expanded, setExpanded] = useState(false);
-  const [tooltip, setTooltip] = useState<{ label: string; top: number } | null>(null);
-  // navItems 是常量，但 t() 依赖 i18n 当前 language；用 useMemo + t.lang 让切换语言时重渲
-  const localizedItems = useMemo(
-    () => navItems.map((it) => ({ ...it, label: t(it.labelKey) })),
-    [t],
+  const activeView = useUiStore((s) => s.activeView);
+  const setActiveView = useUiStore((s) => s.setActiveView);
+  const openMissionComposer = useUiStore((s) => s.openMissionComposer);
+
+  const activeProjectId = useThreadStore((s) => s.activeProjectId);
+  const threadsByProject = useThreadStore((s) => s.threadsByProject);
+  const activeThreadId = useThreadStore((s) => s.activeThreadId);
+  const selectThread = useThreadStore((s) => s.selectThread);
+  const createThread = useThreadStore((s) => s.createThread);
+
+  const missions = useTaskStore((s) => s.missions);
+  const setMissions = useTaskStore((s) => s.setMissions);
+  const selectedMissionId = useTaskStore((s) => s.selectedMissionId);
+  const selectMission = useTaskStore((s) => s.selectMission);
+  const updateMissionStatus = useTaskStore((s) => s.updateMissionStatus);
+
+  const threads = useMemo(
+    () => (activeProjectId ? threadsByProject[activeProjectId] ?? [] : []),
+    [threadsByProject, activeProjectId],
   );
-  const expandTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const collapseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const handleMouseEnter = useCallback(() => {
-    if (collapseTimer.current) clearTimeout(collapseTimer.current);
-    expandTimer.current = setTimeout(() => {
-      setExpanded(true);
-      setTooltip(null);
-    }, EXPAND_DELAY);
-  }, []);
-
-  const handleMouseLeave = useCallback(() => {
-    if (expandTimer.current) clearTimeout(expandTimer.current);
-    setTooltip(null);
-    collapseTimer.current = setTimeout(() => setExpanded(false), COLLAPSE_DELAY);
-  }, []);
-
-  const handleNavEnter = useCallback(
-    (e: React.MouseEvent, label: string) => {
-      if (expanded) return;
-      const rect = e.currentTarget.getBoundingClientRect();
-      setTooltip({ label, top: rect.top + rect.height / 2 });
-    },
-    [expanded],
+  const userThreads = useMemo(
+    () => threads.filter((thread) => thread.kind === "user" && !thread.archived),
+    [threads],
   );
 
-  const handleNavLeave = useCallback(() => {
-    setTooltip(null);
-  }, []);
+  // Mission 列表复用 task-store，与 MissionsView 同源；侧栏只负责首次加载和状态增量。
+  useEffect(() => {
+    commands
+      .listMissions()
+      .then((list) => setMissions(list))
+      .catch(() => {
+        // 侧栏 best-effort：MissionsView 打开时还会再拉一次
+      });
+  }, [setMissions, activeProjectId]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    onMissionStatusChanged((payload) => {
+      updateMissionStatus(payload.mission_id, payload.to as MissionStatus);
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        // 事件订阅失败不阻塞侧栏渲染
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [updateMissionStatus]);
+
+  const handleNewThread = async () => {
+    const thread = await createThread();
+    if (thread) setActiveView("thread");
+  };
+
+  const handleSelectThread = (thread: ThreadRow) => {
+    void selectThread(thread.id);
+    setActiveView("thread");
+  };
+
+  const handleSelectMission = (mission: MissionInfo) => {
+    selectMission(mission.id);
+    setActiveView("missions");
+  };
 
   return (
-    <>
-      <aside
-        className={`${styles.sidebar} ${expanded ? styles.expanded : ""}`}
-        onMouseEnter={handleMouseEnter}
-        onMouseLeave={handleMouseLeave}
-      >
-        <div className={styles.trafficLightSpacer} data-tauri-drag-region />
-        <nav className={styles.nav}>
-          {localizedItems.map((item) => (
+    <aside className={styles.sidebar} data-component="Sidebar">
+      <div className={styles.trafficLightSpacer} data-tauri-drag-region />
+      <div className={styles.header}>
+        <button
+          className={styles.newThreadBtn}
+          onClick={() => void handleNewThread()}
+          disabled={!activeProjectId}
+          title={activeProjectId ? t("newThread") : t("openRepositoryFirst")}
+        >
+          <span className={styles.plus}>+</span>
+          <span>{t("newThread")}</span>
+        </button>
+      </div>
+
+      <div className={styles.scrollArea}>
+        <section className={styles.section}>
+          <div className={styles.sectionHeader}>
+            <span>{t("threads")}</span>
+          </div>
+          {userThreads.length === 0 ? (
+            <div className={styles.empty}>{t("noThreads")}</div>
+          ) : (
+            <div className={styles.list}>
+              {userThreads.map((thread) => (
+                <ThreadListItem
+                  key={thread.id}
+                  thread={thread}
+                  active={activeView === "thread" && thread.id === activeThreadId}
+                  onSelect={handleSelectThread}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className={styles.section}>
+          <div className={styles.sectionHeader}>
+            <span>{t("missions")}</span>
             <button
-              key={item.id}
-              className={`${styles.navItem} ${activeView === item.id ? styles.active : ""}`}
-              onClick={() => setActiveView(item.id)}
-              onMouseEnter={(e) => handleNavEnter(e, item.label)}
-              onMouseLeave={handleNavLeave}
+              className={styles.addBtn}
+              onClick={() => openMissionComposer()}
+              title={t("newMission")}
+              aria-label={t("newMission")}
             >
-              <span className={styles.icon}>{item.icon}</span>
-              {expanded && <span className={styles.label}>{item.label}</span>}
+              +
             </button>
-          ))}
-        </nav>
-        {expanded && <SidebarAgentList />}
-      </aside>
-      {!expanded && tooltip && (
-        <div className={styles.tooltip} style={{ top: tooltip.top }}>
-          {tooltip.label}
-        </div>
-      )}
-    </>
+          </div>
+          {missions.length === 0 ? (
+            <div className={styles.empty}>{t("noMissions")}</div>
+          ) : (
+            <div className={styles.list}>
+              {missions.map((mission) => (
+                <button
+                  key={mission.id}
+                  className={`${styles.item} ${
+                    activeView === "missions" && mission.id === selectedMissionId
+                      ? styles.itemActive
+                      : ""
+                  }`}
+                  onClick={() => handleSelectMission(mission)}
+                  title={mission.title}
+                >
+                  <span className={styles.itemTitle}>{mission.title}</span>
+                  <span
+                    className={`${styles.dot} ${missionStatusDotClass(mission.status)}`}
+                  />
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      <nav className={styles.footer}>
+        <button
+          className={`${styles.footerItem} ${activeView === "insights" ? styles.itemActive : ""}`}
+          onClick={() => setActiveView("insights")}
+        >
+          <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
+            <path
+              d="M3 14l4-5 3 3 5-7"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <span>{t("insights")}</span>
+        </button>
+        <button
+          className={`${styles.footerItem} ${activeView === "settings" ? styles.itemActive : ""}`}
+          onClick={() => setActiveView("settings")}
+        >
+          <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
+            <circle cx="9" cy="9" r="2.5" stroke="currentColor" strokeWidth="1.5" />
+            <path
+              d="M9 2v2M9 14v2M2 9h2M14 9h2M4.2 4.2l1.4 1.4M12.4 12.4l1.4 1.4M4.2 13.8l1.4-1.4M12.4 5.6l1.4-1.4"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+            />
+          </svg>
+          <span>{t("settings")}</span>
+        </button>
+      </nav>
+    </aside>
   );
 }

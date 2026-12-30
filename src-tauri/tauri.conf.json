@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Miragenty",
+  "productName": "CodeAgentCLI Desktop",
   "version": "0.1.0",
-  "identifier": "com.miragenty.app",
+  "identifier": "com.codeagentcli.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Miragenty Commander",
+        "title": "CodeAgentCLI Desktop",
         "width": 1280,
         "height": 820,
         "minWidth": 900,
@@ -32,12 +32,14 @@
     "targets": "all",
     "publisher": "miragelyu",
     "category": "DeveloperTool",
-    "shortDescription": "Harness-driven multi-agent code generation workbench",
-    "longDescription": "Miragenty orchestrates a swarm of LLM coding agents on isolated git worktrees, mediated by a quality harness: Pre-flight Contract → Planner → multi-agent execution → Evaluator → frontier merge → Mission Report. Designed for users who want trustworthy hand-off, not just parallelism.",
-    "homepage": "https://github.com/miragelyu/Miragenty",
+    "shortDescription": "Thread-first coding agent desktop with a Mission swarm mode",
+    "longDescription": "CodeAgentCLI Desktop is a thread-first coding agent workspace. Each thread is a persistent ACP session; when a task needs orchestration, promote it to a Mission (Pre-flight Contract → Planner → multi-agent execution on git worktrees → Evaluator → frontier merge → Mission Report) and return to the same thread with a structured handoff artifact.",
+    "homepage": "https://github.com/miragelyu/AgentSwarm",
     "copyright": "Copyright (c) 2026 miragelyu",
     "licenseFile": "../LICENSE",
-    "resources": ["vendor/rg/bin/**/*"],
+    "resources": [
+      "vendor/rg/bin/**/*"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -51,7 +53,10 @@
     },
     "linux": {
       "deb": {
-        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0"]
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libgtk-3-0"
+        ]
       }
     }
   }

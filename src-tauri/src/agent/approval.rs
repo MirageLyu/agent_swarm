@@ -194,6 +194,29 @@ pub async fn submit_and_wait(
     spec: &ApprovalRequestSpec,
     cancel_token: &CancellationToken,
 ) -> anyhow::Result<(String, ApprovalOutcome)> {
+    submit_and_wait_inner(coord, db, spec, cancel_token, None).await
+}
+
+/// Like [`submit_and_wait`], but also emits `approval-requested` after the row
+/// is persisted and `approval-resolved` when the wait ends by timeout/cancel,
+/// so the ApprovalQueue UI updates without a manual refresh.
+pub async fn submit_and_wait_with_app(
+    coord: &ApprovalCoordinator,
+    db: &Database,
+    spec: &ApprovalRequestSpec,
+    cancel_token: &CancellationToken,
+    app: &tauri::AppHandle,
+) -> anyhow::Result<(String, ApprovalOutcome)> {
+    submit_and_wait_inner(coord, db, spec, cancel_token, Some(app)).await
+}
+
+async fn submit_and_wait_inner(
+    coord: &ApprovalCoordinator,
+    db: &Database,
+    spec: &ApprovalRequestSpec,
+    cancel_token: &CancellationToken,
+    app: Option<&tauri::AppHandle>,
+) -> anyhow::Result<(String, ApprovalOutcome)> {
     let request_id = Uuid::new_v4().to_string();
     let timeout_secs = spec
         .timeout_seconds
@@ -216,6 +239,19 @@ pub async fn submit_and_wait(
             timeout_seconds: timeout_secs,
         };
         db.with_conn(|conn| queries::insert_approval(conn, &new_req))?;
+    }
+
+    if let Some(app) = app {
+        use tauri::Emitter;
+        let _ = app.emit(
+            "approval-requested",
+            serde_json::json!({
+                "request_id": request_id,
+                "mission_id": spec.mission_id,
+                "kind": spec.kind.as_str(),
+                "title": spec.title,
+            }),
+        );
     }
 
     // 2) 如果绑定了 agent，置 waiting_approval；恢复在 finally 段。
@@ -260,6 +296,24 @@ pub async fn submit_and_wait(
         )
     });
 
+    if let Some(app) = app {
+        if matches!(
+            outcome.decision,
+            ApprovalDecision::Expired | ApprovalDecision::Cancelled
+        ) {
+            use tauri::Emitter;
+            let _ = app.emit(
+                "approval-resolved",
+                serde_json::json!({
+                    "request_id": request_id,
+                    "status": outcome.decision.as_db_status(),
+                    "decided_by": "system",
+                    "note": outcome.note,
+                }),
+            );
+        }
+    }
+
     // 5) 主动放弃等待槽（防御：resolve 走过的不会留，但 timeout/cancel 可能没清）。
     coord.forget(&request_id).await;
 
@@ -271,6 +325,305 @@ pub async fn submit_and_wait(
     }
 
     Ok((request_id, outcome))
+}
+
+/// Bridges ACP `session/request_permission` into AgentSwarm's unified
+/// ApprovalQueue. Approve -> allow_once; Reject/Expire -> reject_once;
+/// mission cancellation -> cancelled. Missing coordinator/DB/mission context
+/// falls back to allow_once (preserving the previous AutoAllow behaviour).
+#[derive(Clone)]
+pub struct HarnessApprovalHandler {
+    app_handle: tauri::AppHandle,
+    mission_id: Option<String>,
+    agent_id: Option<String>,
+    planner_session_id: Option<String>,
+    chat_message_id: Option<String>,
+    /// `threads.id`（用户 Thread 走 ACP session 时的审批来源标识；仅写入 payload）。
+    thread_id: Option<String>,
+}
+
+impl std::fmt::Debug for HarnessApprovalHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HarnessApprovalHandler")
+            .field("mission_id", &self.mission_id)
+            .field("agent_id", &self.agent_id)
+            .field("planner_session_id", &self.planner_session_id)
+            .field("chat_message_id", &self.chat_message_id)
+            .field("thread_id", &self.thread_id)
+            .finish()
+    }
+}
+
+impl HarnessApprovalHandler {
+    pub fn for_agent(app_handle: tauri::AppHandle, agent_id: impl Into<String>) -> Self {
+        Self {
+            app_handle,
+            mission_id: None,
+            agent_id: Some(agent_id.into()),
+            planner_session_id: None,
+            chat_message_id: None,
+            thread_id: None,
+        }
+    }
+
+    pub fn for_chat(
+        app_handle: tauri::AppHandle,
+        mission_id: impl Into<String>,
+        chat_message_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            app_handle,
+            mission_id: Some(mission_id.into()),
+            agent_id: None,
+            planner_session_id: None,
+            chat_message_id: Some(chat_message_id.into()),
+            thread_id: None,
+        }
+    }
+
+    pub fn for_planner(app_handle: tauri::AppHandle, planner_session_id: impl Into<String>) -> Self {
+        Self {
+            app_handle,
+            mission_id: None,
+            agent_id: None,
+            planner_session_id: Some(planner_session_id.into()),
+            chat_message_id: None,
+            thread_id: None,
+        }
+    }
+
+    /// 用户 Thread 的审批：`approval_requests` 没有 thread 列，审批行挂在 Thread
+    /// 当前的活动 mission 上，`thread_id` 写入 payload 供前端识别来源。
+    pub fn for_thread(
+        app_handle: tauri::AppHandle,
+        mission_id: impl Into<String>,
+        thread_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            app_handle,
+            mission_id: Some(mission_id.into()),
+            agent_id: None,
+            planner_session_id: None,
+            chat_message_id: None,
+            thread_id: Some(thread_id.into()),
+        }
+    }
+
+    fn resolve_mission_id(&self, db: &Database) -> Option<String> {
+        if let Some(mission_id) = &self.mission_id {
+            return Some(mission_id.clone());
+        }
+        if let Some(agent_id) = &self.agent_id {
+            return db
+                .with_conn(|conn| queries::get_mission_id_for_agent(conn, agent_id))
+                .ok()
+                .flatten();
+        }
+        if let Some(session_id) = &self.planner_session_id {
+            return db
+                .with_conn(|conn| {
+                    queries::get_planner_session(conn, session_id)
+                        .map(|opt| opt.and_then(|s| s.mission_id))
+                })
+                .ok()
+                .flatten();
+        }
+        None
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::harness::HarnessPermissionHandler for HarnessApprovalHandler {
+    async fn decide(
+        &self,
+        request: crate::harness::HarnessPermissionRequest,
+        cancel: &CancellationToken,
+    ) -> crate::harness::HarnessPermissionDecision {
+        use crate::harness::HarnessPermissionDecision;
+        use tauri::Manager;
+
+        let Some(coord) = self.app_handle.try_state::<Arc<ApprovalCoordinator>>() else {
+            tracing::warn!(
+                "[harness.permission] ApprovalCoordinator not registered; allowing `{}`",
+                request.tool_name
+            );
+            return HarnessPermissionDecision::AllowOnce;
+        };
+        let Some(db) = self.app_handle.try_state::<Database>() else {
+            tracing::warn!(
+                "[harness.permission] Database not registered; allowing `{}`",
+                request.tool_name
+            );
+            return HarnessPermissionDecision::AllowOnce;
+        };
+        let Some(mission_id) = self.resolve_mission_id(&db) else {
+            tracing::warn!(
+                "[harness.permission] no mission context for `{}`; allowing",
+                request.tool_name
+            );
+            return HarnessPermissionDecision::AllowOnce;
+        };
+
+        let timeout_secs = self
+            .app_handle
+            .try_state::<crate::commands::ConfigManager>()
+            .map(|c| c.get_config_snapshot().approval_policy.timeout_seconds as i64)
+            .unwrap_or(DEFAULT_APPROVAL_TIMEOUT_SECS);
+
+        let summary = if request.title.trim().is_empty() {
+            request.tool_name.clone()
+        } else {
+            request.title.trim().to_string()
+        };
+        let input_preview = truncate_preview(&request.input.to_string(), 280);
+        let title = format!("CodeAgentCLI: {summary}");
+        let payload = serde_json::json!({
+            "tool_name": request.tool_name,
+            "summary": summary,
+            "input_preview": input_preview,
+            "tool_call_id": request.tool_call_id,
+            "kind": request.kind,
+            "session_id": request.session_id,
+            "thread_id": self.thread_id,
+        })
+        .to_string();
+        let reason = format!(
+            "CodeAgentCLI requested permission to run `{}`.",
+            request.tool_name
+        );
+
+        let mut spec = ApprovalRequestSpec::new(mission_id, ApprovalKind::Tool, title);
+        spec.agent_id = self.agent_id.clone();
+        spec.planner_session_id = self.planner_session_id.clone();
+        spec.chat_message_id = self.chat_message_id.clone();
+        spec.payload = payload;
+        spec.reason = reason;
+        spec.context_summary = truncate_preview(&format!("CodeAgentCLI tool: {summary}"), 240);
+        spec.timeout_seconds = Some(timeout_secs);
+
+        match submit_and_wait_with_app(
+            coord.inner(),
+            db.inner(),
+            &spec,
+            cancel,
+            &self.app_handle,
+        )
+        .await
+        {
+            Ok((_id, outcome)) => match outcome.decision {
+                ApprovalDecision::Approved => HarnessPermissionDecision::AllowOnce,
+                ApprovalDecision::Rejected => HarnessPermissionDecision::RejectOnce,
+                ApprovalDecision::Expired => HarnessPermissionDecision::RejectOnce,
+                ApprovalDecision::Cancelled => HarnessPermissionDecision::Cancelled,
+            },
+            Err(e) => {
+                tracing::warn!(
+                    "[harness.permission] submit_and_wait failed for `{}`: {e}; allowing",
+                    request.tool_name
+                );
+                HarnessPermissionDecision::AllowOnce
+            }
+        }
+    }
+}
+
+/// 用户 Thread（单 ACP session 主线）的交互式权限桥。
+///
+/// - `permission_policy = "auto_allow"`：始终放行（显式跳过所有审批）；
+/// - `permission_policy = "auto_deny"`：始终拒绝（只读/无副作用运行）；
+/// - 其余（`None` / 空串）：沿用默认语义——Thread 有活动 Mission 时复用
+///   [`HarnessApprovalHandler::for_thread`] 把审批行挂在该 mission 上进入
+///   统一 ApprovalCenter；没有活动 Mission 时 `approval_requests.mission_id`
+///   是 NOT NULL 外键，无处落库，沿用「无 mission 上下文 → 自动放行」回退
+///   语义并记录 debug 日志。
+#[derive(Clone)]
+pub struct ThreadPermissionHandler {
+    inner: Option<HarnessApprovalHandler>,
+    thread_id: String,
+    policy: Option<String>,
+}
+
+impl std::fmt::Debug for ThreadPermissionHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ThreadPermissionHandler")
+            .field("thread_id", &self.thread_id)
+            .field("has_active_mission", &self.inner.is_some())
+            .field("policy", &self.policy)
+            .finish()
+    }
+}
+
+fn normalize_thread_permission_policy(policy: Option<&str>) -> Option<&'static str> {
+    match policy.map(str::trim) {
+        Some("auto_allow") => Some("auto_allow"),
+        Some("auto_deny") => Some("auto_deny"),
+        _ => None,
+    }
+}
+
+impl ThreadPermissionHandler {
+    pub fn new(
+        app_handle: tauri::AppHandle,
+        thread_id: &str,
+        active_mission_id: Option<&str>,
+        permission_policy: Option<&str>,
+    ) -> Self {
+        let normalized = normalize_thread_permission_policy(permission_policy);
+        Self {
+            inner: active_mission_id.map(|mission_id| {
+                HarnessApprovalHandler::for_thread(app_handle, mission_id, thread_id)
+            }),
+            thread_id: thread_id.to_string(),
+            policy: normalized.map(str::to_string),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::harness::HarnessPermissionHandler for ThreadPermissionHandler {
+    async fn decide(
+        &self,
+        request: crate::harness::HarnessPermissionRequest,
+        cancel: &CancellationToken,
+    ) -> crate::harness::HarnessPermissionDecision {
+        match self.policy.as_deref() {
+            Some("auto_allow") => {
+                tracing::debug!(
+                    thread_id = %self.thread_id,
+                    tool = %request.tool_name,
+                    "[harness.permission] thread policy auto_allow; allowing tool call"
+                );
+                crate::harness::HarnessPermissionDecision::AllowOnce
+            }
+            Some("auto_deny") => {
+                tracing::debug!(
+                    thread_id = %self.thread_id,
+                    tool = %request.tool_name,
+                    "[harness.permission] thread policy auto_deny; rejecting tool call"
+                );
+                crate::harness::HarnessPermissionDecision::RejectOnce
+            }
+            _ => match &self.inner {
+                Some(handler) => handler.decide(request, cancel).await,
+                None => {
+                    tracing::debug!(
+                        thread_id = %self.thread_id,
+                        tool = %request.tool_name,
+                        "[harness.permission] thread has no active mission; allowing tool call"
+                    );
+                    crate::harness::HarnessPermissionDecision::AllowOnce
+                }
+            },
+        }
+    }
+}
+
+fn truncate_preview(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        s.chars().take(max_chars).collect::<String>() + "…"
+    }
 }
 
 #[cfg(test)]
@@ -311,6 +664,21 @@ mod tests {
         coord.forget("req-2").await;
         assert_eq!(coord.pending_count().await, 0);
         assert!(rx.await.is_err());
+    }
+
+    #[test]
+    fn thread_permission_policy_normalizes_known_values() {
+        assert_eq!(
+            normalize_thread_permission_policy(Some("auto_allow")),
+            Some("auto_allow")
+        );
+        assert_eq!(
+            normalize_thread_permission_policy(Some(" auto_deny ")),
+            Some("auto_deny")
+        );
+        assert_eq!(normalize_thread_permission_policy(None), None);
+        assert_eq!(normalize_thread_permission_policy(Some("")), None);
+        assert_eq!(normalize_thread_permission_policy(Some("ask")), None);
     }
 
     #[tokio::test]

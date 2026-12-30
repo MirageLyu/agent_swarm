@@ -44,7 +44,7 @@ function ConfigCard({
   );
 
   return (
-    <div className={styles.card}>
+    <div className={styles.card} data-config-card>
       <div className={styles.cardLabel}>{label}</div>
       <div className={styles.cardValue}>
         {prefix && <span>{prefix}</span>}

@@ -1,8 +1,8 @@
-# Claude Code 架构分析 → Miragenty Pre-flight 优化调研报告
+# Claude Code 架构分析 → AgentSwarm Pre-flight 优化调研报告
 
 > 调研日期: 2026-04-08  
 > 数据来源: Claude Code 源码仓库逆向分析 + Anthropic 官方博客 + 第三方逆向工程文章  
-> 目标: 提取可用于优化 Miragenty Pre-flight 多轮澄清模式的关键设计模式
+> 目标: 提取可用于优化 AgentSwarm Pre-flight 多轮澄清模式的关键设计模式
 
 ---
 
@@ -580,7 +580,7 @@ DashScope 显式缓存的关键参数：
 
 **在 Claude Code 中的实现**: 所有 agent 与外部世界的交互通过 tool_use 完成，包括文件操作、搜索、甚至切换模式（`EnterPlanMode`）。tool_use 的 JSON Schema 保证了输入/输出的结构化。
 
-**对 Miragenty Pre-flight 的适用性**: ⭐⭐⭐ **高**
+**对 AgentSwarm Pre-flight 的适用性**: ⭐⭐⭐ **高**
 
 **推荐实现方案**:
 
@@ -704,7 +704,7 @@ DashScope 显式缓存的关键参数：
 
 **在 Claude Code 中的实现**: 使用 `systemPromptSection()` 注册机制 + `SYSTEM_PROMPT_DYNAMIC_BOUNDARY` 分界线，实现静态前缀与动态后缀的分离。
 
-**对 Miragenty Pre-flight 的适用性**: ⭐⭐⭐ **高**
+**对 AgentSwarm Pre-flight 的适用性**: ⭐⭐⭐ **高**
 
 **推荐实现方案**: 见第三部分的 System Prompt 模板。
 
@@ -714,7 +714,7 @@ DashScope 显式缓存的关键参数：
 
 **在 Claude Code 中的实现**: 9 段固定结构的压缩 prompt，要求先 `<analysis>` 后 `<summary>`，strip analysis 后保留 summary。
 
-**对 Miragenty Pre-flight 的适用性**: ⭐⭐⭐ **高**
+**对 AgentSwarm Pre-flight 的适用性**: ⭐⭐⭐ **高**
 
 **推荐实现方案**:
 
@@ -751,7 +751,7 @@ ${JSON.stringify(contractState, null, 2)}
 
 **在 Claude Code 中的实现**: `createSubagentContext()` 克隆文件状态、隔离消息、独立 AbortController、缩减工具列表。
 
-**对 Miragenty Pre-flight 的适用性**: ⭐⭐ **中**
+**对 AgentSwarm Pre-flight 的适用性**: ⭐⭐ **中**
 
 Pre-flight 的三种澄清模式（场景走查 / 魔鬼代言人 / 风险标记）**不建议** 拆为独立 sub-agent，因为：
 1. 它们共享同一份 Contract 状态
@@ -777,7 +777,7 @@ const CLARIFICATION_MODE_PROMPTS = {
 
 **在 Claude Code 中的实现**: 对可压缩工具（Read, Bash, Grep 等）的 tool_result 内容替换为 `[Old tool result content cleared]`，保留调用记录。
 
-**对 Miragenty Pre-flight 的适用性**: ⭐⭐⭐ **高**
+**对 AgentSwarm Pre-flight 的适用性**: ⭐⭐⭐ **高**
 
 **推荐实现方案**:
 
@@ -805,7 +805,7 @@ function microCompactPreflightMessages(messages: Message[], keepRecent: number =
 
 **在 Claude Code 中的实现**: 6 层记忆按优先级加载，CLAUDE.md 作为 user 消息 `<system-reminder>` 注入，auto-memory 通过 system prompt 段注入。
 
-**对 Miragenty Pre-flight 的适用性**: ⭐⭐ **中**
+**对 AgentSwarm Pre-flight 的适用性**: ⭐⭐ **中**
 
 **推荐实现方案**:
 
@@ -836,7 +836,7 @@ const preflightMemory = {
 
 **在 Claude Code 中的实现**: **不存在**——这是 Claude Code 缺少但 Pre-flight 必须有的模式。
 
-**对 Miragenty Pre-flight 的适用性**: ⭐⭐⭐ **高（必要创新）**
+**对 AgentSwarm Pre-flight 的适用性**: ⭐⭐⭐ **高（必要创新）**
 
 **推荐实现方案**:
 
@@ -886,7 +886,7 @@ function getConvergenceDirective(state: PreflightBeliefState): string {
 
 **在 Claude Code 中的实现**: `needsFollowUp` 布尔标志——有 tool_use 就继续，没有就结束。
 
-**对 Miragenty Pre-flight 的适用性**: ⭐⭐⭐ **高**
+**对 AgentSwarm Pre-flight 的适用性**: ⭐⭐⭐ **高**
 
 **推荐实现方案**:
 
@@ -933,7 +933,7 @@ async function preflightLoop(initialMessage: string, contractState: ContractStat
 ### 3.1 改造后的 System Prompt 模板
 
 ```
-你是 Miragenty 的 Pre-flight Planner Agent，专门负责通过多轮对话澄清用户的高层需求，
+你是 AgentSwarm 的 Pre-flight Planner Agent，专门负责通过多轮对话澄清用户的高层需求，
 构建 Mission Contract。
 
 # 你的目标
@@ -1263,7 +1263,7 @@ const COMPACTABLE_TOOLS = new Set([
 ---
 
 > 报告完成。基于 Claude Code 源码仓库的深度分析和 Anthropic 官方资料的交叉验证，
-> 本报告识别了 8 个可复用的设计模式，并为 Miragenty Pre-flight 提供了完整的优化方案。
+> 本报告识别了 8 个可复用的设计模式，并为 AgentSwarm Pre-flight 提供了完整的优化方案。
 > 核心改进按优先级排序为：Tool-as-Structure > Belief State > Dynamic Prompt > Convergence > **Prompt Caching** > Compaction。
 >
 > **更正 (2026-04-08)**: 经核实 DashScope 文档，qwen3.5-plus 支持与 Anthropic 兼容的

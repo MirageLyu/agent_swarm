@@ -32,7 +32,7 @@ export function DiffFileTree({
   const { t } = useTranslation("review");
 
   return (
-    <div className={styles.container}>
+    <div className={styles.container} data-component="DiffFileTree">
       <div className={styles.header}>
         {t("tree.heading", { count: files.length })}
       </div>

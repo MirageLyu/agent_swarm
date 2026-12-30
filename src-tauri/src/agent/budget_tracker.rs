@@ -2,7 +2,7 @@
 //!
 //! # 解决的问题
 //!
-//! Miragenty 旧实现把 `max_steps` 当**唯一**停机信号：到 80 步还没 task_complete →
+//! AgentSwarm 旧实现把 `max_steps` 当**唯一**停机信号：到 80 步还没 task_complete →
 //! 整 agent 标 failed。实测灾难场景（postmortem §4.3）：tester#2 跑到 step 78 时
 //! LLM 已经在收尾、正打算 task_complete，step 80 撞顶 fail，前 78 步全部白烧。
 //!
@@ -22,7 +22,7 @@
 //! 调 task_complete + guardrail。这样保留 artifact / commit 等收尾动作的机会。
 //!
 //! 对标：Claude Code `query/tokenBudget.ts`。阈值（500 token / 3 轮 / 90%）从他们
-//! 生产数据 port，第一版照搬不调参，等 Miragenty 实测后再微调。
+//! 生产数据 port，第一版照搬不调参，等 AgentSwarm 实测后再微调。
 //!
 //! # 不在本模块的事
 //!

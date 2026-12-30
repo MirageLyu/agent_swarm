@@ -28,7 +28,7 @@ pub fn ensure_git_repo(path: &Path) -> Result<()> {
 
     let sig = repo
         .signature()
-        .or_else(|_| Signature::now("Miragenty", "miragenty@localhost"))
+        .or_else(|_| Signature::now("AgentSwarm", "agent_swarm@localhost"))
         .context("create git signature")?;
 
     let tree_id = {

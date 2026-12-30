@@ -45,7 +45,7 @@
 //!
 //! 见 [`crate::agent::hooks::config`] 的安全 doc。核心：
 //! - **默认禁用**：`AppConfig.allow_command_hooks=false`
-//! - **仅 workspace 内 `.miragenty/hooks.json`**：不接受 user-global 路径
+//! - **仅 workspace 内 `.agent_swarm/hooks.json`**：不接受 user-global 路径
 //! - **每个 hook 60s timeout**：防恶意阻塞 agent loop
 //! - **stdout 解析失败 = Pass**：避免 hook 写错让 agent 整个 fail
 //!
@@ -73,7 +73,7 @@ const STDERR_EXCERPT_BYTES: usize = 2048;
 /// stdout 解析窗口（bytes）：JSON outcome 极短（< 1KB），多读浪费。
 const STDOUT_PARSE_LIMIT_BYTES: usize = 65_536;
 
-/// CommandHook：用户通过 `.miragenty/hooks.json` 注册的外部命令 hook。
+/// CommandHook：用户通过 `.agent_swarm/hooks.json` 注册的外部命令 hook。
 ///
 /// **不要直接构造**——必须经 [`crate::agent::hooks::config::load_workspace_hooks`]，
 /// 那里会校验 `allow_command_hooks` flag 和 workspace 路径。

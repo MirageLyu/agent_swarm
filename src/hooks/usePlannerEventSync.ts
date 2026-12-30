@@ -11,28 +11,62 @@
  * - planner-step 事件 → 第一次见到 session_id 就写入 `livePlannerSessionId`，
  *   让任何后续 mount 的 PlannerLoopPanel 都能用 `listPlannerSteps` 拉历史。
  * - step 自身的内容仍由 PlannerLoopPanel 自己订阅渲染（保持原有逻辑）。
+ *
+ * 性能：`planner-stream` 是按 token 下发的，直接每 token setState 会让
+ * MissionsView + PlannerStreamPanel 每 token 重渲染并强制布局一次大段文本
+ * （长 planner 推理时会把 WebContent 内存推爆，表现为白屏）。这里按 ~50ms
+ * 节流合并增量，`done` / `error` 边界立即 flush，保证状态切换无延迟。
  */
 import { useEffect } from "react";
 import { onPlannerStep, onPlannerStream } from "../ipc/events";
 import { useTaskStore } from "../stores/task-store";
 
+const FLUSH_INTERVAL_MS = 50;
+
 export function usePlannerEventSync() {
   useEffect(() => {
+    let pendingText = "";
+    let pendingTokens = 0;
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const flushPending = () => {
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      if (!pendingText && pendingTokens === 0) return;
+      const chunk = pendingText;
+      const tokens = pendingTokens;
+      pendingText = "";
+      pendingTokens = 0;
+      const { setPlannerStream } = useTaskStore.getState();
+      setPlannerStream((s) => ({
+        ...s,
+        text: s.text + chunk,
+        tokenCount: s.tokenCount + tokens,
+      }));
+    };
+
+    const scheduleFlush = () => {
+      if (flushTimer !== null) return;
+      flushTimer = setTimeout(flushPending, FLUSH_INTERVAL_MS);
+    };
+
     const unsubStreamP = onPlannerStream((payload) => {
       const { setPlannerStream } = useTaskStore.getState();
       if (payload.kind === "reasoning_delta" || payload.kind === "text_delta") {
-        setPlannerStream((s) => ({
-          ...s,
-          text: s.text + payload.content,
-          tokenCount: s.tokenCount + 1,
-        }));
+        pendingText += payload.content;
+        pendingTokens += 1;
+        scheduleFlush();
       } else if (payload.kind === "done") {
+        flushPending();
         setPlannerStream((s) => ({
           ...s,
           status: s.status === "cancelled" ? s.status : "done",
           elapsedMs: s.startTime ? Date.now() - s.startTime : s.elapsedMs,
         }));
       } else if (payload.kind === "error") {
+        flushPending();
         setPlannerStream((s) => ({
           ...s,
           status: s.status === "cancelled" ? s.status : "error",
@@ -53,6 +87,7 @@ export function usePlannerEventSync() {
     });
 
     return () => {
+      flushPending();
       unsubStreamP.then((fn) => fn());
       unsubStepP.then((fn) => fn());
     };

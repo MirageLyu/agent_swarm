@@ -12,7 +12,7 @@ pub struct Database {
 impl Database {
     pub fn open(data_dir: &PathBuf) -> Result<Self> {
         std::fs::create_dir_all(data_dir)?;
-        let db_path = data_dir.join("miragenty.db");
+        let db_path = data_dir.join("agent_swarm.db");
         let conn = Connection::open(&db_path)?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
         let db = Self {

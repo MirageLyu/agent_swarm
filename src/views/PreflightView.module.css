@@ -13,6 +13,11 @@
   min-height: 0;
 }
 
+.contractFocus > :first-child {
+  width: 300px;
+  flex-basis: 300px;
+}
+
 .errorBanner {
   padding: 8px 16px;
   background: rgba(255, 59, 48, 0.1);

@@ -6,7 +6,7 @@
  *   / `recovery_succeeded` 这类 silent 事件渲染到 timeline。默认关闭遵循
  *   "agent 自救成功的事件不打扰用户"原则，仅 developer debug 时打开。
  * - **Allow command hooks** (P2-1 Phase C)：开启后 agent 会执行 workspace 的
- *   `.miragenty/hooks.json` 中定义的 shell 命令。**RCE 风险**——默认禁用。
+ *   `.agent_swarm/hooks.json` 中定义的 shell 命令。**RCE 风险**——默认禁用。
  * - **Enable explicit merge node** (Merge v1)：多 parent 汇合点用独立 Merge agent
  *   显式合并；默认关闭，开启需新建 mission 才生效。
  *
@@ -17,6 +17,7 @@ import { useTranslation } from "react-i18next";
 import { useEffect, useState } from "react";
 import { useUiStore } from "../../stores/ui-store";
 import { commands } from "../../ipc";
+import { HintTooltip } from "../ui";
 import styles from "./LanguageSection.module.css";
 
 export function DeveloperSection() {
@@ -31,6 +32,7 @@ export function DeveloperSection() {
   // verify_command 是文本输入，需 onBlur 才提交（避免每个 keystroke 都打后端）
   const [mergeVerifyCommand, setMergeVerifyCommand] = useState<string>("");
   const [mergeVerifyDirty, setMergeVerifyDirty] = useState(false);
+
   useEffect(() => {
     commands
       .getConfig()
@@ -44,6 +46,7 @@ export function DeveloperSection() {
         setEnableExplicitMerge(false);
       });
   }, []);
+
   const updateAllowCommandHooks = async (next: boolean) => {
     setAllowCommandHooks(next);
     try {
@@ -73,11 +76,17 @@ export function DeveloperSection() {
   };
 
   return (
-    <div className={styles.section}>
-      <h3 className={styles.title}>{t("developerHeader")}</h3>
-      <p className={styles.intro}>{t("developerIntro")}</p>
+    <div className={styles.section} data-component="DeveloperSection">
+      <div className={styles.titleRow}>
+        <h3 className={styles.title}>{t("developerHeader")}</h3>
+        <HintTooltip text={t("developerIntro")} ariaLabel={t("developerIntro")} />
+      </div>
+
       <div className={styles.field}>
-        <label className={styles.label}>{t("showSilentRecoveryLabel")}</label>
+        <div className={styles.labelRow}>
+          <span className={styles.label}>{t("showSilentRecoveryLabel")}</span>
+          <HintTooltip text={t("showSilentRecoveryHint")} ariaLabel={t("showSilentRecoveryHint")} />
+        </div>
         <div className={styles.segment} role="radiogroup">
           <button
             role="radio"
@@ -96,13 +105,13 @@ export function DeveloperSection() {
             On
           </button>
         </div>
-        <p className={styles.intro} style={{ marginTop: "var(--space-2)" }}>
-          {t("showSilentRecoveryHint")}
-        </p>
       </div>
 
       <div className={styles.field}>
-        <label className={styles.label}>{t("allowCommandHooksLabel")}</label>
+        <div className={styles.labelRow}>
+          <span className={styles.label}>{t("allowCommandHooksLabel")}</span>
+          <HintTooltip text={t("allowCommandHooksHint")} ariaLabel={t("allowCommandHooksHint")} />
+        </div>
         <div className={styles.segment} role="radiogroup">
           <button
             role="radio"
@@ -123,13 +132,13 @@ export function DeveloperSection() {
             {t("allowCommandHooksOn")}
           </button>
         </div>
-        <p className={styles.intro} style={{ marginTop: "var(--space-2)" }}>
-          {t("allowCommandHooksHint")}
-        </p>
       </div>
 
       <div className={styles.field}>
-        <label className={styles.label}>{t("explicitMergeNodeLabel")}</label>
+        <div className={styles.labelRow}>
+          <span className={styles.label}>{t("explicitMergeNodeLabel")}</span>
+          <HintTooltip text={t("explicitMergeNodeHint")} ariaLabel={t("explicitMergeNodeHint")} />
+        </div>
         <div className={styles.segment} role="radiogroup">
           <button
             role="radio"
@@ -150,14 +159,17 @@ export function DeveloperSection() {
             {t("explicitMergeNodeOn")}
           </button>
         </div>
-        <p className={styles.intro} style={{ marginTop: "var(--space-2)" }}>
-          {t("explicitMergeNodeHint")}
-        </p>
       </div>
 
       <div className={styles.field}>
-        <label className={styles.label}>{t("mergeVerifyCommandLabel")}</label>
+        <div className={styles.labelRow}>
+          <label className={styles.label} htmlFor="settings-merge-verify-command">
+            {t("mergeVerifyCommandLabel")}
+          </label>
+          <HintTooltip text={t("mergeVerifyCommandHint")} ariaLabel={t("mergeVerifyCommandHint")} />
+        </div>
         <input
+          id="settings-merge-verify-command"
           type="text"
           value={mergeVerifyCommand}
           placeholder={t("mergeVerifyCommandPlaceholder")}
@@ -170,7 +182,7 @@ export function DeveloperSection() {
           style={{
             width: "100%",
             padding: "var(--space-2) var(--space-3)",
-            background: "var(--color-surface-2)",
+            background: "var(--color-bg-secondary)",
             border: "1px solid var(--color-border)",
             borderRadius: "var(--radius-md)",
             color: "var(--color-text-primary)",
@@ -178,9 +190,6 @@ export function DeveloperSection() {
             fontFamily: "var(--font-mono)",
           }}
         />
-        <p className={styles.intro} style={{ marginTop: "var(--space-2)" }}>
-          {t("mergeVerifyCommandHint")}
-        </p>
       </div>
     </div>
   );

@@ -45,7 +45,7 @@ export function RejectDialog({ open, approvalTitle, onConfirm, onCancel }: Rejec
     <Dialog.Root open={open} onOpenChange={(v) => !v && !submitting && onCancel()}>
       <Dialog.Portal>
         <Dialog.Overlay className={styles.overlay} />
-        <Dialog.Content className={styles.content}>
+        <Dialog.Content className={styles.content} data-component="RejectDialog">
           <Dialog.Title className={styles.title}>{t("rejectDialogTitle")}</Dialog.Title>
           <Dialog.Description className={styles.subtitle}>{approvalTitle}</Dialog.Description>
 

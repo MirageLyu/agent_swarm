@@ -260,7 +260,7 @@ impl WorktreeManager {
         let tree = repo.find_tree(tree_id)?;
         let sig = repo
             .signature()
-            .or_else(|_| git2::Signature::now("Miragenty Agent", "agent@miragenty.local"))
+            .or_else(|_| git2::Signature::now("AgentSwarm Agent", "agent@agentswarm.local"))
             .context("Failed to create signature")?;
 
         let oid = repo.commit(Some("HEAD"), &sig, &sig, message, &tree, &[&head_commit])?;
@@ -337,7 +337,7 @@ impl WorktreeManager {
         let parent = repo.head()?.peel_to_commit()?;
         let sig = repo
             .signature()
-            .or_else(|_| git2::Signature::now("Miragenty Chat", "miragenty-chat@localhost"))
+            .or_else(|_| git2::Signature::now("AgentSwarm Chat", "agent_swarm-chat@localhost"))
             .context("Failed to create signature")?;
         let oid = repo
             .commit(
@@ -412,7 +412,7 @@ impl WorktreeManager {
 
         let sig = repo
             .signature()
-            .or_else(|_| git2::Signature::now("Miragenty", "miragenty@localhost"))
+            .or_else(|_| git2::Signature::now("AgentSwarm", "agent_swarm@localhost"))
             .context("Failed to create signature")?;
 
         let oid = repo
@@ -561,7 +561,7 @@ impl WorktreeManager {
         let tree = repo.find_tree(tree_id)?;
         let sig = repo
             .signature()
-            .or_else(|_| git2::Signature::now("Miragenty", "miragenty@localhost"))
+            .or_else(|_| git2::Signature::now("AgentSwarm", "agent_swarm@localhost"))
             .context("Failed to create signature")?;
 
         let resolved_note = if auto_resolved.is_empty() {
@@ -705,6 +705,92 @@ impl WorktreeManager {
         Ok(files)
     }
 
+    /// Working tree diff against HEAD (including untracked files).
+    ///
+    /// Used by the Thread view's diff preview: unlike [`get_structured_diff`]
+    /// this does not require an agent branch — it reflects what the single
+    /// Thread agent has changed in the project checkout.
+    pub fn get_working_tree_diff(&self) -> Result<Vec<DiffFile>> {
+        let repo = Repository::open(&self.repo_path).context("Failed to open repository")?;
+        let head_tree = match repo.head() {
+            Ok(head) => Some(head.peel_to_tree().context("Failed to resolve HEAD tree")?),
+            Err(err)
+                if matches!(
+                    err.code(),
+                    git2::ErrorCode::UnbornBranch | git2::ErrorCode::NotFound
+                ) =>
+            {
+                None
+            }
+            Err(err) => return Err(err.into()),
+        };
+
+        let mut opts = git2::DiffOptions::new();
+        opts.include_untracked(true)
+            .recurse_untracked_dirs(true)
+            .ignore_submodules(true);
+        let diff =
+            repo.diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut opts))?;
+
+        let mut files = Vec::new();
+        for delta in diff.deltas() {
+            let status = match delta.status() {
+                git2::Delta::Added | git2::Delta::Untracked => "added",
+                git2::Delta::Deleted => "deleted",
+                _ => "modified",
+            };
+            let old_path = delta
+                .old_file()
+                .path()
+                .map(|p| p.to_string_lossy().to_string());
+            let new_path = delta
+                .new_file()
+                .path()
+                .map(|p| p.to_string_lossy().to_string());
+            let path = new_path.or(old_path.clone()).unwrap_or_default();
+            if path.is_empty() {
+                continue;
+            }
+
+            let old_content = if status != "added" {
+                match (&head_tree, old_path.as_deref()) {
+                    (Some(tree), Some(old_path)) => Self::read_blob_text(&repo, tree, old_path),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let new_content = if status != "deleted" {
+                Self::read_workdir_text(&self.repo_path, &path)
+            } else {
+                None
+            };
+
+            files.push(DiffFile {
+                path,
+                status: status.to_string(),
+                old_content,
+                new_content,
+            });
+        }
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(files)
+    }
+
+    fn read_workdir_text(repo_path: &Path, rel_path: &str) -> Option<String> {
+        const MAX_DIFF_FILE_BYTES: u64 = 2 * 1024 * 1024;
+        let full = repo_path.join(rel_path);
+        let meta = std::fs::metadata(&full).ok()?;
+        if !meta.is_file() || meta.len() > MAX_DIFF_FILE_BYTES {
+            return None;
+        }
+        let bytes = std::fs::read(&full).ok()?;
+        if bytes.contains(&0) {
+            return None;
+        }
+        String::from_utf8(bytes).ok()
+    }
+
     fn read_blob_text(repo: &Repository, tree: &git2::Tree, path: &str) -> Option<String> {
         tree.get_path(Path::new(path))
             .ok()
@@ -799,6 +885,9 @@ mod tests {
 
     fn init_repo_with_file(dir: &Path, filename: &str, content: &str) {
         let repo = Repository::init(dir).expect("init repo");
+        // Create the initial commit directly on `main` so these tests do not
+        // depend on the user's global `init.defaultBranch` setting.
+        repo.set_head("refs/heads/main").expect("set head");
         fs::write(dir.join(filename), content).expect("write file");
 
         let mut index = repo.index().expect("index");
@@ -812,10 +901,6 @@ mod tests {
             repo.commit(Some("HEAD"), &sig, &sig, "initial commit", &tree, &[])
                 .expect("initial commit");
         }
-
-        repo.set_head("refs/heads/main").expect("set head");
-        repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
-            .expect("checkout head");
     }
 
     fn commit_file_in_repo(
@@ -1092,6 +1177,52 @@ mod tests {
             .get_structured_diff("agent-sd3")
             .expect("structured diff");
         assert!(files.is_empty(), "should return empty list when no changes");
+    }
+
+    #[test]
+    fn working_tree_diff_tracks_modified_and_untracked_files() {
+        let tmp = TempDir::new().expect("tmpdir");
+        let repo_path = tmp.path().to_path_buf();
+        init_repo_with_file(&repo_path, "readme.txt", "hello");
+
+        fs::write(repo_path.join("readme.txt"), "hello changed").expect("modify");
+        fs::write(repo_path.join("new.txt"), "brand new").expect("untracked");
+        fs::create_dir_all(repo_path.join("nested")).expect("mkdir");
+        fs::write(repo_path.join("nested/deep.txt"), "deep").expect("nested untracked");
+
+        let files = WorktreeManager::new(repo_path)
+            .get_working_tree_diff()
+            .expect("working diff");
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert!(paths.contains(&"readme.txt"));
+        assert!(paths.contains(&"new.txt"));
+        assert!(paths.contains(&"nested/deep.txt"));
+
+        let modified = files.iter().find(|f| f.path == "readme.txt").unwrap();
+        assert_eq!(modified.status, "modified");
+        assert_eq!(modified.old_content.as_deref(), Some("hello"));
+        assert_eq!(modified.new_content.as_deref(), Some("hello changed"));
+
+        let untracked = files.iter().find(|f| f.path == "new.txt").unwrap();
+        assert_eq!(untracked.status, "added");
+        assert!(untracked.old_content.is_none());
+        assert_eq!(untracked.new_content.as_deref(), Some("brand new"));
+    }
+
+    #[test]
+    fn working_tree_diff_handles_unborn_head() {
+        let tmp = TempDir::new().expect("tmpdir");
+        let repo_path = tmp.path().to_path_buf();
+        Repository::init(&repo_path).expect("init repo");
+        fs::write(repo_path.join("draft.txt"), "draft").expect("write");
+
+        let files = WorktreeManager::new(repo_path)
+            .get_working_tree_diff()
+            .expect("working diff");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].status, "added");
+        assert_eq!(files[0].path, "draft.txt");
+        assert_eq!(files[0].new_content.as_deref(), Some("draft"));
     }
 
     #[test]

@@ -2,7 +2,15 @@ import { useMemo, useState, useCallback, useRef, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import type { TaskInfo, DependencyInfo, DefectReport } from "../../ipc/commands";
 import { useUiStore } from "../../stores/ui-store";
-import { computeDagLayout, computeDefectOverlay, NODE_WIDTH, NODE_HEIGHT } from "./dag-layout";
+import {
+  computeDagLayout,
+  computeDefectOverlay,
+  computeReferenceOverlay,
+  reduceTransitiveDependencies,
+  translateEdgeEndpoints,
+  NODE_WIDTH,
+  NODE_HEIGHT,
+} from "./dag-layout";
 import { TaskNode } from "./TaskNode";
 import { TaskEdge } from "./TaskEdge";
 import { ArtifactBadge } from "./ArtifactBadge";
@@ -64,6 +72,8 @@ export function TaskDAG({
   const setDagSelectedTaskId = useUiStore((s) => s.setDagSelectedTaskId);
   const showReferenceEdges = useUiStore((s) => s.dagShowReferenceEdges);
   const setShowReferenceEdges = useUiStore((s) => s.setDagShowReferenceEdges);
+  const showRedundantEdges = useUiStore((s) => s.dagShowRedundantEdges);
+  const setShowRedundantEdges = useUiStore((s) => s.setDagShowRedundantEdges);
   const [elevatedNodeId, setElevatedNodeId] = useState<string | null>(null);
 
   const handleElevate = useCallback((id: string | null) => {
@@ -73,18 +83,33 @@ export function TaskDAG({
   // FM-15 v2.3：reference 边默认折叠不画——把"一份文档扇出 N 条"的噪音从 layout
   // 里就摘掉，hub 节点不再因 reference 抢 layer 槽位。每个上游有多少条被折叠
   // 由 referenceFanOut 单独算，下方用小角标提示。
-  const { visibleDependencies, referenceFanOut } = useMemo(() => {
+  // 参考边现在始终作为 overlay 绘制，不参与 layout 计算，因此切换开关不会
+  // 让节点位置跳动。
+  // 传递冗余 producer 边（如 A→B→C 又直连 C→A）默认隐藏，避免 DAG 出现跨层长边。
+  const {
+    visibleProducerDependencies,
+    referenceDependencies,
+    referenceFanOut,
+    hiddenRedundantCount,
+  } = useMemo(() => {
     const fanOut = new Map<string, number>();
-    const visible: typeof dependencies = [];
+    const refs: DependencyInfo[] = [];
     for (const dep of dependencies) {
       if (dep.kind === "reference") {
         fanOut.set(dep.depends_on, (fanOut.get(dep.depends_on) ?? 0) + 1);
-        if (!showReferenceEdges) continue;
+        refs.push(dep);
       }
-      visible.push(dep);
     }
-    return { visibleDependencies: visible, referenceFanOut: fanOut };
-  }, [dependencies, showReferenceEdges]);
+    const reduction = reduceTransitiveDependencies(dependencies);
+    const source = showRedundantEdges ? dependencies : reduction.dependencies;
+    const producers = source.filter((dep) => dep.kind !== "reference");
+    return {
+      visibleProducerDependencies: producers,
+      referenceDependencies: refs,
+      referenceFanOut: fanOut,
+      hiddenRedundantCount: reduction.redundant.length,
+    };
+  }, [dependencies, showRedundantEdges]);
 
   const totalReferenceEdges = useMemo(
     () => Array.from(referenceFanOut.values()).reduce((a, b) => a + b, 0),
@@ -92,8 +117,8 @@ export function TaskDAG({
   );
 
   const layout = useMemo(
-    () => computeDagLayout(tasks, visibleDependencies),
-    [tasks, visibleDependencies],
+    () => computeDagLayout(tasks, visibleProducerDependencies),
+    [tasks, visibleProducerDependencies],
   );
 
   const [transform, setTransform] = useState<ViewportTransform>({
@@ -102,7 +127,27 @@ export function TaskDAG({
     translateY: 0,
   });
 
+  const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
   const viewportRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const update = () => {
+      const width = el.clientWidth;
+      const height = el.clientHeight;
+      setViewportSize((prev) =>
+        prev.width === width && prev.height === height
+          ? prev
+          : { width, height },
+      );
+    };
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [tasks.length]);
   const [positionOverrides, setPositionOverrides] = useState<Record<string, { x: number; y: number }>>({});
   const animFrameRef = useRef(0);
 
@@ -180,31 +225,191 @@ export function TaskDAG({
   // to 是 consumer，所以 edge.from === dep.depends_on，edge.to === dep.task_id。
   const artifactRefMap = useMemo(() => {
     const m = new Map<string, string[]>();
-    for (const dep of visibleDependencies) {
+    for (const dep of visibleProducerDependencies) {
       const refs = parseArtifactRefs(dep);
       if (refs.length > 0) {
         m.set(`${dep.depends_on}->${dep.task_id}`, refs);
       }
     }
     return m;
-  }, [visibleDependencies]);
+  }, [visibleProducerDependencies]);
   const taskMap = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
   const nodeMap = useMemo(
     () => new Map(layout.nodes.map((n) => [n.id, n])),
     [layout.nodes],
+  );
+  const effectiveNodes = useMemo(
+    () =>
+      layout.nodes.map((n) => {
+        const ov = positionOverrides[n.id];
+        return ov ? { ...n, x: ov.x, y: ov.y } : n;
+      }),
+    [layout.nodes, positionOverrides],
+  );
+  const effectiveNodeMap = useMemo(
+    () => new Map(effectiveNodes.map((n) => [n.id, n])),
+    [effectiveNodes],
+  );
+
+  const adjustedEdges = useMemo(
+    () =>
+      layout.edges.map((edge) => {
+        const fromOrig = nodeMap.get(edge.from);
+        const toOrig = nodeMap.get(edge.to);
+        const fromOver = positionOverrides[edge.from];
+        const toOver = positionOverrides[edge.to];
+        const dx1 = fromOver && fromOrig ? fromOver.x - fromOrig.x : 0;
+        const dy1 = fromOver && fromOrig ? fromOver.y - fromOrig.y : 0;
+        const dx2 = toOver && toOrig ? toOver.x - toOrig.x : 0;
+        const dy2 = toOver && toOrig ? toOver.y - toOrig.y : 0;
+        if (!dx1 && !dy1 && !dx2 && !dy2) return edge;
+        return translateEdgeEndpoints(edge, dx1, dy1, dx2, dy2);
+      }),
+    [layout.edges, nodeMap, positionOverrides],
   );
 
   // 返工闭环：defect 是**元数据叠加层**，输入是已经算好的坐标而不是拓扑。
   // 绝不能把 defect 边喂进 `computeDagLayout`——它天然是逆向的（下游 → 上游），
   // 进 depMap 就是造环，而 `getLayer` 遇环只会静默返回错误层号，不报错。
   const defectOverlay = useMemo(
-    () => computeDefectOverlay(defects ?? [], layout.nodes),
-    [defects, layout.nodes],
+    () => computeDefectOverlay(defects ?? [], effectiveNodes),
+    [defects, effectiveNodes],
   );
   const defectMarkerByTaskId = useMemo(
     () => new Map(defectOverlay.markers.map((m) => [m.taskId, m])),
     [defectOverlay.markers],
   );
+
+  // 参考文档边始终用 overlay 绘制：不参与 layout，开关切换不会让节点跳动；
+  // 按上游扇出共享主干，避免 N 条边在 hub 节点前叠成一束。
+  const referenceOverlay = useMemo(
+    () =>
+      showReferenceEdges
+        ? computeReferenceOverlay(referenceDependencies, effectiveNodes)
+        : [],
+    [showReferenceEdges, referenceDependencies, effectiveNodes],
+  );
+
+  // 大图视口裁剪：一次性生成几百条 SVG path 会拖慢每次拖动，只渲染视野
+  // 附近的边和节点（选中的节点/边永远保留）。
+  const CULL_MARGIN = 240;
+  const NODE_CULL_THRESHOLD = 40;
+  const EDGE_CULL_THRESHOLD = 80;
+  const cullingEnabled =
+    tasks.length > NODE_CULL_THRESHOLD ||
+    adjustedEdges.length > EDGE_CULL_THRESHOLD;
+  const visibleBounds = useMemo(() => {
+    if (
+      !cullingEnabled ||
+      viewportSize.width === 0 ||
+      viewportSize.height === 0
+    ) {
+      return null;
+    }
+    const { scale, translateX, translateY } = transform;
+    const worldLeft = -translateX;
+    const worldTop = -translateY;
+    const worldRight = viewportSize.width / scale - translateX;
+    const worldBottom = viewportSize.height / scale - translateY;
+    return {
+      left: worldLeft - CULL_MARGIN,
+      top: worldTop - CULL_MARGIN,
+      right: worldRight + CULL_MARGIN,
+      bottom: worldBottom + CULL_MARGIN,
+    };
+  }, [cullingEnabled, viewportSize, transform]);
+
+  const isNodeInView = useCallback(
+    (id: string) => {
+      if (!visibleBounds) return true;
+      if (
+        id === dagSelectedTaskId ||
+        id === elevatedNodeId ||
+        id === focusNodeId
+      ) {
+        return true;
+      }
+      const node = effectiveNodeMap.get(id);
+      if (!node) return false;
+      return (
+        node.x + NODE_WIDTH >= visibleBounds.left &&
+        node.x <= visibleBounds.right &&
+        node.y + NODE_HEIGHT >= visibleBounds.top &&
+        node.y <= visibleBounds.bottom
+      );
+    },
+    [
+      visibleBounds,
+      dagSelectedTaskId,
+      elevatedNodeId,
+      focusNodeId,
+      effectiveNodeMap,
+    ],
+  );
+
+  const visibleEdges = useMemo(() => {
+    if (!visibleBounds) return adjustedEdges;
+    return adjustedEdges.filter((edge) => {
+      if (
+        edge.from === dagSelectedTaskId ||
+        edge.to === dagSelectedTaskId ||
+        edge.from === elevatedNodeId ||
+        edge.to === elevatedNodeId
+      ) {
+        return true;
+      }
+      const pts = edge.points.length
+        ? edge.points
+        : [
+            { x: edge.x1, y: edge.y1 },
+            { x: edge.x2, y: edge.y2 },
+          ];
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const p of pts) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+      }
+      return (
+        maxX >= visibleBounds.left &&
+        minX <= visibleBounds.right &&
+        maxY >= visibleBounds.top &&
+        minY <= visibleBounds.bottom
+      );
+    });
+  }, [
+    adjustedEdges,
+    visibleBounds,
+    dagSelectedTaskId,
+    elevatedNodeId,
+  ]);
+
+  const visibleReferenceOverlay = useMemo(() => {
+    if (!showReferenceEdges) return [];
+    if (!visibleBounds) return referenceOverlay;
+    return referenceOverlay.filter(
+      (edge) => isNodeInView(edge.from) || isNodeInView(edge.to),
+    );
+  }, [showReferenceEdges, referenceOverlay, visibleBounds, isNodeInView]);
+
+  const referenceTrunks = useMemo(() => {
+    const seen = new Set<string>();
+    for (const edge of visibleReferenceOverlay) {
+      if (edge.trunkPath) seen.add(edge.trunkPath);
+    }
+    return Array.from(seen);
+  }, [visibleReferenceOverlay]);
+
+  const visibleDefectEdges = useMemo(() => {
+    if (!visibleBounds) return defectOverlay.edges;
+    return defectOverlay.edges.filter(
+      (edge) => isNodeInView(edge.from) || isNodeInView(edge.to),
+    );
+  }, [defectOverlay.edges, visibleBounds, isNodeInView]);
 
   if (tasks.length === 0) {
     return (
@@ -218,6 +423,9 @@ export function TaskDAG({
   }
 
   const hasOverrides = Object.keys(positionOverrides).length > 0;
+  const isOverview = transform.scale < 0.55;
+  const showEdgeBadges = transform.scale >= 0.6;
+  const showReferenceBadges = !showReferenceEdges && transform.scale >= 0.45;
 
   return (
     <div className={styles.container}>
@@ -241,8 +449,24 @@ export function TaskDAG({
               : t("dag.showReferenceEdges", { count: totalReferenceEdges })}
           </button>
         )}
+        {hiddenRedundantCount > 0 && (
+          <button
+            className={styles.addBtn}
+            onClick={() => setShowRedundantEdges(!showRedundantEdges)}
+            title={t("dag.redundantEdgesHint")}
+          >
+            {showRedundantEdges
+              ? t("dag.hideRedundantEdges", { count: hiddenRedundantCount })
+              : t("dag.showRedundantEdges", { count: hiddenRedundantCount })}
+          </button>
+        )}
       </div>
-      <div ref={viewportRef} className={styles.viewport} onClick={handleCanvasClick}>
+      <div
+        ref={viewportRef}
+        className={styles.viewport}
+        data-dag-canvas
+        onClick={handleCanvasClick}
+      >
         <DAGViewport
           contentWidth={layout.width}
           contentHeight={layout.height}
@@ -283,51 +507,65 @@ export function TaskDAG({
                 </marker>
               ))}
             </defs>
-            {layout.edges.map((edge) => {
+            {visibleEdges.map((edge) => {
               const sourceTask = taskMap.get(edge.from);
-              const fromOrig = nodeMap.get(edge.from);
-              const toOrig = nodeMap.get(edge.to);
-              const fromOver = positionOverrides[edge.from];
-              const toOver = positionOverrides[edge.to];
-              const dx1 = fromOver && fromOrig ? fromOver.x - fromOrig.x : 0;
-              const dy1 = fromOver && fromOrig ? fromOver.y - fromOrig.y : 0;
-              const dx2 = toOver && toOrig ? toOver.x - toOrig.x : 0;
-              const dy2 = toOver && toOrig ? toOver.y - toOrig.y : 0;
-              if (dx1 || dy1 || dx2 || dy2) {
-                const ax1 = edge.x1 + dx1, ay1 = edge.y1 + dy1;
-                const ax2 = edge.x2 + dx2, ay2 = edge.y2 + dy2;
-                const cx = (ax1 + ax2) / 2;
-                const adjustedEdge = {
-                  ...edge,
-                  x1: ax1, y1: ay1, x2: ax2, y2: ay2,
-                  path: `M ${ax1} ${ay1} C ${cx} ${ay1}, ${cx} ${ay2}, ${ax2} ${ay2}`,
-                };
-                return (
-                  <TaskEdge
-                    key={`${edge.from}-${edge.to}`}
-                    edge={adjustedEdge}
-                    status={sourceTask?.status}
-                  />
-                );
-              }
+              const targetTask = taskMap.get(edge.to);
+              const selected =
+                Boolean(dagSelectedTaskId) &&
+                (edge.from === dagSelectedTaskId ||
+                  edge.to === dagSelectedTaskId);
+              const dimmed =
+                Boolean(dagSelectedTaskId) && !selected;
               return (
                 <TaskEdge
                   key={`${edge.from}-${edge.to}`}
                   edge={edge}
                   status={sourceTask?.status}
+                  selected={selected}
+                  dimmed={dimmed}
+                  title={
+                    sourceTask && targetTask
+                      ? `${sourceTask.title} → ${targetTask.title}`
+                      : undefined
+                  }
                 />
               );
             })}
+            {/* 参考文档边 overlay：虚线、低对比度，按上游共享主干 */}
+            {referenceTrunks.map((path) => (
+              <path
+                key={`reftrunk-${path}`}
+                d={path}
+                fill="none"
+                stroke="var(--color-text-tertiary)"
+                strokeWidth={1.2}
+                strokeDasharray="2 5"
+                strokeOpacity={0.4}
+                pointerEvents="none"
+              />
+            ))}
+            {visibleReferenceOverlay.map((edge) => (
+              <g key={`ref-${edge.from}-${edge.to}`} pointerEvents="none">
+                <title>{t("dag.referenceEdgeTooltip")}</title>
+                <path
+                  d={edge.path}
+                  fill="none"
+                  stroke="var(--color-text-tertiary)"
+                  strokeWidth={1}
+                  strokeDasharray="2 5"
+                  strokeOpacity={0.45}
+                />
+              </g>
+            ))}
             {/* FM-15 v2.3：当 reference 边被折叠时，在 hub 节点右上角显示
                 "feeds N references" 小角标——告诉用户这里其实还连着 N 条文档型
                 依赖，点 toolbar 的 toggle 可以展开。 */}
-            {!showReferenceEdges &&
+            {showReferenceBadges &&
               Array.from(referenceFanOut.entries()).map(([taskId, count]) => {
-                const nl = nodeMap.get(taskId);
-                if (!nl) return null;
-                const override = positionOverrides[taskId];
-                const x = (override?.x ?? nl.x) + NODE_WIDTH - 4;
-                const y = (override?.y ?? nl.y) + 4;
+                const nl = effectiveNodeMap.get(taskId);
+                if (!nl || !isNodeInView(taskId)) return null;
+                const x = nl.x + NODE_WIDTH - 4;
+                const y = nl.y + 4;
                 return (
                   <g key={`refbadge-${taskId}`} transform={`translate(${x}, ${y})`}>
                     <title>{t("dag.referenceFanOutTooltip", { count })}</title>
@@ -357,77 +595,30 @@ export function TaskDAG({
                 );
               })}
             {/* FM-15 v2.2 (S4): edge 上的 ArtifactBadge——单独一层，便于 z-index 管理 */}
-            {layout.edges.map((edge) => {
-              const refs = artifactRefMap.get(`${edge.from}->${edge.to}`);
-              if (!refs || refs.length === 0) return null;
-              const fromOrig = nodeMap.get(edge.from);
-              const toOrig = nodeMap.get(edge.to);
-              const fromOver = positionOverrides[edge.from];
-              const toOver = positionOverrides[edge.to];
-              const dx1 = fromOver && fromOrig ? fromOver.x - fromOrig.x : 0;
-              const dy1 = fromOver && fromOrig ? fromOver.y - fromOrig.y : 0;
-              const dx2 = toOver && toOrig ? toOver.x - toOrig.x : 0;
-              const dy2 = toOver && toOrig ? toOver.y - toOrig.y : 0;
-              const x1 = edge.x1 + dx1;
-              const y1 = edge.y1 + dy1;
-              const x2 = edge.x2 + dx2;
-              const y2 = edge.y2 + dy2;
-              const mx = (x1 + x2) / 2;
-              const my = (y1 + y2) / 2;
-              return (
-                <ArtifactBadge
-                  key={`badge-${edge.from}-${edge.to}`}
-                  artifactRefs={refs}
-                  x={mx}
-                  y={my}
-                />
-              );
-            })}
+            {showEdgeBadges &&
+              visibleEdges.map((edge) => {
+                const refs = artifactRefMap.get(`${edge.from}->${edge.to}`);
+                if (!refs || refs.length === 0) return null;
+                return (
+                  <ArtifactBadge
+                    key={`badge-${edge.from}-${edge.to}`}
+                    artifactRefs={refs}
+                    x={edge.midX}
+                    y={edge.midY}
+                  />
+                );
+              })}
             {/* 返工 defect 溯源线：下游 → 上游的**逆向**虚线。
                 画在正向边之上、节点之下，拖动节点时跟着位移偏移量走——它只是
                 坐标的函数，不参与布局。 */}
-            {defectOverlay.edges.map((de) => {
-              const fromOrig = nodeMap.get(de.from);
-              const toOrig = nodeMap.get(de.to);
-              const fromOver = positionOverrides[de.from];
-              const toOver = positionOverrides[de.to];
-              // 两端都没被拖动时直接用预计算 path；只要有一端动了就重算——
-              // 平移整条曲线在两端位移不同时会画歪。
-              const dx1 = fromOver && fromOrig ? fromOver.x - fromOrig.x : 0;
-              const dy1 = fromOver && fromOrig ? fromOver.y - fromOrig.y : 0;
-              const dx2 = toOver && toOrig ? toOver.x - toOrig.x : 0;
-              const dy2 = toOver && toOrig ? toOver.y - toOrig.y : 0;
-              let path = de.path;
-              let lx = de.labelX;
-              let ly = de.labelY;
-              if (dx1 || dy1 || dx2 || dy2) {
-                const recomputed = computeDefectOverlay(
-                  [
-                    {
-                      id: de.defectId,
-                      targetTaskId: de.to,
-                      reporterTaskId: de.from,
-                      severity: de.severity,
-                      status: de.status,
-                    },
-                  ],
-                  layout.nodes.map((n) => {
-                    const ov = positionOverrides[n.id];
-                    return ov ? { ...n, x: ov.x, y: ov.y } : n;
-                  }),
-                );
-                const e0 = recomputed.edges[0];
-                if (e0) {
-                  path = e0.path;
-                  lx = e0.labelX;
-                  ly = e0.labelY;
-                }
-              }
+            {visibleDefectEdges.map((de) => {
+              const lx = de.labelX;
+              const ly = de.labelY;
               return (
                 <g key={`defect-${de.defectId}`} className={styles.defectEdge}>
                   <title>{t("dag.defectEdgeTooltip", { severity: de.severity })}</title>
                   <path
-                    d={path}
+                    d={de.path}
                     fill="none"
                     stroke={
                       de.severity === "blocking"
@@ -480,32 +671,31 @@ export function TaskDAG({
                     ...tasks.filter((t) => t.id === elevatedNodeId),
                   ]
                 : tasks;
-              return ordered.map((task) => {
-                const nl = nodeMap.get(task.id);
-                if (!nl) return null;
-                const override = positionOverrides[task.id];
-                const effectiveLayout = override
-                  ? { ...nl, x: override.x, y: override.y }
-                  : nl;
-                return (
-                  <TaskNode
-                    key={task.id}
-                    task={task}
-                    layout={effectiveLayout}
-                    onEdit={onEditTask}
-                    onDelete={onDeleteTask}
-                    onSelect={setDagSelectedTaskId}
-                    selected={dagSelectedTaskId === task.id}
-                    onDrag={handleNodeDrag}
-                    viewportScale={transform.scale}
-                    onElevate={handleElevate}
-                    costUsd={costByTaskId?.[task.id]}
-                    agentName={agentNameByTaskId?.[task.id]}
-                    onRequestRework={onRequestRework}
-                    defectMarker={defectMarkerByTaskId.get(task.id)}
-                  />
-                );
-              });
+              return ordered
+                .filter((task) => isNodeInView(task.id))
+                .map((task) => {
+                  const nl = effectiveNodeMap.get(task.id);
+                  if (!nl) return null;
+                  return (
+                    <TaskNode
+                      key={task.id}
+                      task={task}
+                      layout={nl}
+                      onEdit={onEditTask}
+                      onDelete={onDeleteTask}
+                      onSelect={setDagSelectedTaskId}
+                      selected={dagSelectedTaskId === task.id}
+                      onDrag={handleNodeDrag}
+                      viewportScale={transform.scale}
+                      compact={isOverview}
+                      onElevate={handleElevate}
+                      costUsd={costByTaskId?.[task.id]}
+                      agentName={agentNameByTaskId?.[task.id]}
+                      onRequestRework={onRequestRework}
+                      defectMarker={defectMarkerByTaskId.get(task.id)}
+                    />
+                  );
+                });
             })()}
           </svg>
         </DAGViewport>

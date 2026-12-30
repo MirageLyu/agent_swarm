@@ -704,7 +704,7 @@ pub async fn curate_delivery_with_llm(
     fallback: MissionDeliverySnapshot,
 ) -> MissionDeliverySnapshot {
     let prompt = format!(
-        "You are Miragenty's Delivery Curator. Decide what the user actually received and how to use it. Return ONLY JSON matching the provided MissionDeliverySnapshot schema. Preserve schema_version and mission_id. Treat listed items as broad candidates, not rigid rules.\n\nFallback snapshot JSON:\n{}",
+        "You are AgentSwarm's Delivery Curator. Decide what the user actually received and how to use it. Return ONLY JSON matching the provided MissionDeliverySnapshot schema. Preserve schema_version and mission_id. Treat listed items as broad candidates, not rigid rules.\n\nFallback snapshot JSON:\n{}",
         serde_json::to_string_pretty(&fallback).unwrap_or_default(),
     );
     let request = crate::llm::LlmRequest {
@@ -2064,9 +2064,9 @@ mod tests {
             items: vec![DeliveryItem {
                 id: "app".into(),
                 source: DeliveryCandidateSource::Artifact,
-                title: "Miragenty.app".into(),
+                title: "AgentSwarm.app".into(),
                 summary: "Runnable app bundle.".into(),
-                file_paths: vec!["target/release/bundle/macos/Miragenty.app".into()],
+                file_paths: vec!["target/release/bundle/macos/AgentSwarm.app".into()],
                 confidence: DeliveryConfidence::High,
             }],
             how_to_use: vec![HowToUseStep {
@@ -2081,8 +2081,8 @@ mod tests {
 
         let rendered = render_delivery_for_prompt(&snapshot, 2_000);
 
-        assert!(rendered.contains("Miragenty.app"));
-        assert!(rendered.contains("target/release/bundle/macos/Miragenty.app"));
+        assert!(rendered.contains("AgentSwarm.app"));
+        assert!(rendered.contains("target/release/bundle/macos/AgentSwarm.app"));
         assert!(rendered.contains("Not notarized"));
     }
 }

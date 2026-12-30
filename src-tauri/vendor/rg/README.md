@@ -1,6 +1,6 @@
 # Bundled ripgrep
 
-Miragenty uses the official `rg` binary for `grep` / `search_files` so agent search behavior matches ripgrep CLI semantics.
+AgentSwarm uses the official `rg` binary for `grep` / `search_files` so agent search behavior matches ripgrep CLI semantics.
 
 The downloaded binaries are not committed to git. They are staged by:
 

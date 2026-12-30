@@ -4,10 +4,10 @@
 > **Mission**: macOS Calculator with Scientific Mode and Memory
 > **Mission ID**: `26d64c5d-9347-4a9d-b8ae-fdaa81ddd7bf`
 > **最终状态**: `failed`（tester 三次未通过，用户主动放弃）
-> **目的**: 作为优化 Miragenty 全流程的事实依据
+> **目的**: 作为优化 AgentSwarm 全流程的事实依据
 > **配套优化提案**: [`2026-05-18-macos-calculator-optimizations.md`](./2026-05-18-macos-calculator-optimizations.md)
 
-本文档是**纯事实归档**，不含判断和建议。所有数据来自 `~/Library/Application Support/com.miragenty.app/miragenty.db` 和 `~/miragenty-workspaces/macos-calculator-with-scientific-mode-an-26d64c5d/` 的 git 物理状态，截取时间 2026-05-18 16:30。
+本文档是**纯事实归档**，不含判断和建议。所有数据来自 `~/Library/Application Support/com.agentswarm.app/agent_swarm.db` 和 `~/agent_swarm-workspaces/macos-calculator-with-scientific-mode-an-26d64c5d/` 的 git 物理状态，截取时间 2026-05-18 16:30。
 
 ---
 

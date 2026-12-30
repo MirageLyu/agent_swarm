@@ -1,14 +1,14 @@
 [package]
-name = "miragenty"
+name = "agent_swarm"
 version = "0.1.0"
-description = "Miragenty - AI Agent Swarm Commander"
+description = "CodeAgentCLI Desktop - thread-first coding agent with Mission swarm mode"
 authors = ["miragelyu"]
 license = "GPL-3.0-only"
 edition = "2021"
-default-run = "miragenty"
+default-run = "agent_swarm"
 
 [lib]
-name = "miragenty_lib"
+name = "agent_swarm_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

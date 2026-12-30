@@ -22,9 +22,9 @@ pub struct SkillFrontmatter {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SkillSource {
-    /// 项目级（`<repo>/.miragenty/skills/...` 等）
+    /// 项目级（`<repo>/.agent_swarm/skills/...` 等）
     Project,
-    /// 用户级（`~/.miragenty/skills/...` 等）
+    /// 用户级（`~/.agent_swarm/skills/...` 等）
     User,
     /// 应用内置（`include_str!`）
     Builtin,
@@ -278,7 +278,7 @@ impl Default for SkillRegistry {
 
 /// 用户家目录下扫描的根目录名（依 FR-02 顺序）。
 const USER_LEVEL_DIRS: &[&str] = &[
-    ".miragenty/skills",
+    ".agent_swarm/skills",
     ".cursor/skills",
     ".claude/skills",
     // .codex / .agents 暂不在用户级扫，按 FR-02.1 仅作项目级兼容
@@ -286,7 +286,7 @@ const USER_LEVEL_DIRS: &[&str] = &[
 
 /// 项目根（repo）下扫描的根目录名。
 const PROJECT_LEVEL_DIRS: &[&str] = &[
-    ".miragenty/skills",
+    ".agent_swarm/skills",
     ".cursor/skills",
     ".claude/skills",
     ".codex/skills",

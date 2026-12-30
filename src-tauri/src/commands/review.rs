@@ -15,6 +15,35 @@ pub struct AgentDiffResponse {
     pub review_status: Option<String>,
 }
 
+#[derive(Debug, Serialize, Clone)]
+pub struct ProjectDiffResponse {
+    pub project_id: String,
+    pub repo_path: String,
+    pub files: Vec<DiffFile>,
+}
+
+/// Phase 2: Thread 视图的 diff 预览（项目 checkout 相对 HEAD 的改动，含 untracked）。
+#[tauri::command]
+pub fn get_project_diff(
+    app: tauri::AppHandle,
+    project_id: String,
+) -> Result<ProjectDiffResponse, String> {
+    let db = app.state::<Database>();
+    let project = db
+        .with_conn(|conn| crate::db::threads::get_project(conn, &project_id))
+        .map_err(|e: anyhow::Error| e.to_string())?
+        .ok_or_else(|| format!("Project '{project_id}' not found"))?;
+    let wt_manager = WorktreeManager::new(PathBuf::from(&project.repo_path));
+    let files = wt_manager
+        .get_working_tree_diff()
+        .map_err(|e| e.to_string())?;
+    Ok(ProjectDiffResponse {
+        project_id,
+        repo_path: project.repo_path,
+        files,
+    })
+}
+
 #[derive(Debug, Deserialize)]
 pub struct SubmitReviewActionRequest {
     pub agent_id: String,
@@ -84,6 +113,11 @@ pub fn get_agent_diff(
     })
 }
 
+/// 记录人类审阅动作（advisory）：写入 `review` 事件，仅用于 UI 过滤与审计。
+///
+/// 语义明确为**不驱动状态机**——不会阻塞/触发 scheduler 的自动分支合并，也不会
+/// 改变 task/mission 状态。需要返工时走 rework 闭环（`request_rework`），而不是
+/// 把 `revision_requested` 当作控制信号。
 #[tauri::command]
 pub fn submit_review_action(
     app: tauri::AppHandle,

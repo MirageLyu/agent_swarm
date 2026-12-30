@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Ship a pinned official `rg` binary with Miragenty and restore `grep` / `search_files` to real ripgrep CLI semantics instead of a partial Rust reimplementation.
+**Goal:** Ship a pinned official `rg` binary with AgentSwarm and restore `grep` / `search_files` to real ripgrep CLI semantics instead of a partial Rust reimplementation.
 
 **Architecture:** Add a small vendor-management layer for ripgrep: a manifest plus fetch script stages official release binaries under `src-tauri/vendor/rg/bin/<target>/`, Tauri bundles those staged files as resources, and Rust resolves the bundled/staged/PATH command path before spawning `rg`. Remove `grep_engine.rs` and its crate dependencies so there is only one grep implementation: the real `rg` executable.
 
@@ -82,7 +82,7 @@ Create `src-tauri/vendor/rg/README.md` with this exact content:
 ```markdown
 # Bundled ripgrep
 
-Miragenty uses the official `rg` binary for `grep` / `search_files` so agent search behavior matches ripgrep CLI semantics.
+AgentSwarm uses the official `rg` binary for `grep` / `search_files` so agent search behavior matches ripgrep CLI semantics.
 
 The downloaded binaries are not committed to git. They are staged by:
 
@@ -111,7 +111,7 @@ src-tauri/vendor/rg/downloads/
 Run:
 
 ```bash
-python3 -m json.tool src-tauri/vendor/rg/manifest.json >/tmp/miragenty-rg-manifest.json
+python3 -m json.tool src-tauri/vendor/rg/manifest.json >/tmp/agent_swarm-rg-manifest.json
 ```
 
 Expected: exits with code 0 and no stderr.
@@ -245,7 +245,7 @@ async function main() {
     throw new Error(`SHA-256 mismatch for ${entry.archive}: expected ${entry.sha256}, got ${actualSha}`);
   }
 
-  const extractDir = await mkdtemp(path.join(tmpdir(), 'miragenty-rg-'));
+  const extractDir = await mkdtemp(path.join(tmpdir(), 'agent_swarm-rg-'));
   try {
     if (entry.archiveType !== 'tar.gz') {
       throw new Error(`Unsupported archive type: ${entry.archiveType}`);
@@ -620,9 +620,9 @@ In `src-tauri/src/tools/executor.rs`, replace the body of `async fn grep(&self, 
         }
         if !explicit_path && !matches!(self.path_scope(&search_path), PathScope::Evidence) {
             args.push("--glob".into());
-            args.push("!.miragenty-evidence/**".into());
+            args.push("!.agent_swarm-evidence/**".into());
             args.push("--glob".into());
-            args.push("!.miragenty/tool-results/**".into());
+            args.push("!.agent_swarm/tool-results/**".into());
             if let Some(workspace_name) = self
                 .workspace_root
                 .file_name()

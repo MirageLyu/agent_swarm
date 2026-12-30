@@ -405,7 +405,7 @@ CSS                          2,671 行
 
 | 原始债务 | 状态 | 处理方式 |
 |---------|:---:|------|
-| Agent workspace 路径硬编码 `/tmp/miragenty-workspace` | ✅ 已修复 | FM-02: `start_mission_execution` 接收用户选择的 `repo_path` |
+| Agent workspace 路径硬编码 `/tmp/agent_swarm-workspace` | ✅ 已修复 | FM-02: `start_mission_execution` 接收用户选择的 `repo_path` |
 | `stop_agent` 空实现 | ✅ 已修复 | FM-03: `AgentRegistry` + `CancellationToken` |
 | Checkpoint 未持久化 | ✅ 已修复 | FM-03: `persist_event()` 写入 `agent_events` |
 | `agent_events` 表未写入 | ✅ 已修复 | FM-03: 每步骤全部事件持久化 |

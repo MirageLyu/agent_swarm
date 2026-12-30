@@ -151,7 +151,7 @@ impl Harness {
             index.add_path(Path::new("README.md"))?;
             index.write()?;
             let tree = repo.find_tree(index.write_tree()?)?;
-            let sig = Signature::now("Harness", "harness@miragenty.test")?;
+            let sig = Signature::now("Harness", "harness@agentswarm.test")?;
             repo.commit(Some("HEAD"), &sig, &sig, "seed", &tree, &[])?;
         }
         drop(repo);

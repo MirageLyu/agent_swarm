@@ -119,7 +119,7 @@ pub async fn import_and_run_benchmark(
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             std::env::temp_dir()
-                .join("miragenty-benchmark")
+                .join("agent_swarm-benchmark")
                 .join(&run_id)
         });
     fs::create_dir_all(&workspace_root).with_context(|| {

@@ -12,6 +12,7 @@ pub mod evaluator;
 pub mod exploration_cache;
 pub mod fallback;
 pub mod guardrail;
+pub mod handoff;
 pub mod hooks;
 pub mod merge_prompt;
 pub mod planner;
@@ -33,6 +34,7 @@ pub mod runtime_env;
 pub mod scheduler;
 pub mod streaming_tool_executor;
 pub mod task_contract;
+pub mod thread_session;
 pub mod tick;
 pub mod tool_result_policy;
 pub mod tool_summarizer;
@@ -40,9 +42,7 @@ mod types;
 pub mod user_questions;
 
 pub use engine::{AgentEngine, AgentRunOptions, CustomToolHandler};
-/// 四条主链路（engine / planner / preflight / chat）+ provider 层共用的截断判据。
-/// 在这里再导出一次，让 `crate::llm` 也能用同一个函数，避免 provider 自己
-/// 再写一份 `== "length"` 的判断然后漏掉某个字面量。
+#[cfg(test)]
 pub(crate) use engine::stop_reason_is_truncation;
 pub use evaluator::EvaluatorAgent;
 pub use registry::AgentRegistry;

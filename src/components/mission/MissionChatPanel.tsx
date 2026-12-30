@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { commands, type ChatMessageInfo, type ChatTurnSummary } from "../../ipc/commands";
+import {
+  commands,
+  type ApprovalView,
+  type ChatMessageInfo,
+  type ChatTurnSummary,
+} from "../../ipc/commands";
 import { formatBackendError } from "../../i18n/format-error";
 import {
   onChatStream,
-  onFollowupProposed,
+  onFollowupResolved,
   type ChatStreamPayload,
-  type FollowupProposedPayload,
 } from "../../ipc/events";
+import { useApprovalStore } from "../../stores/approval-store";
 import { Button } from "../ui";
 import styles from "./MissionChatPanel.module.css";
 
@@ -19,7 +24,51 @@ interface MissionChatPanelProps {
   onFollowupCreated?: (childMissionId: string, repoPath: string) => void;
 }
 
-type PendingProposal = FollowupProposedPayload;
+/**
+ * Phase 4: 待确认 proposal 不再由本组件私有状态维护，而是从全局 approval-store
+ * 中 `kind='escalation'` 的 pending 记录派生——ApprovalCenter / Thread 内联卡片 /
+ * 本面板操作的是同一条 `approval_requests`，天然同步。
+ */
+interface PendingProposal {
+  approvalId: string;
+  title: string;
+  rationale: string;
+  estimatedTasks: number;
+  requestSummary: string;
+}
+
+function parseEscalationApproval(approval: ApprovalView): PendingProposal {
+  let payload: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(approval.payload || "{}");
+    if (parsed && typeof parsed === "object") {
+      payload = parsed as Record<string, unknown>;
+    }
+  } catch {
+    // 损坏的 payload 走下面的字段回退
+  }
+  const asString = (value: unknown, fallback = ""): string =>
+    typeof value === "string" ? value : fallback;
+  const asNumber = (value: unknown, fallback = 0): number =>
+    typeof value === "number" && Number.isFinite(value) ? value : fallback;
+  const title = asString(
+    payload.title,
+    approval.title.replace(/^Follow-up mission:\s*/i, ""),
+  );
+  const rationale = asString(payload.rationale, approval.reason);
+  const estimatedTasks = asNumber(payload.estimated_tasks ?? payload.estimatedTasks);
+  const requestSummary = asString(
+    payload.request_summary ?? payload.requestSummary,
+    rationale || title,
+  );
+  return {
+    approvalId: approval.id,
+    title,
+    rationale,
+    estimatedTasks,
+    requestSummary,
+  };
+}
 
 export function MissionChatPanel({ missionId, enabled, onFollowupCreated }: MissionChatPanelProps) {
   const { t } = useTranslation("mission");
@@ -30,8 +79,27 @@ export function MissionChatPanel({ missionId, enabled, onFollowupCreated }: Miss
   const [forceDirect, setForceDirect] = useState(false);
   const [streamingByMsg, setStreamingByMsg] = useState<Record<string, string>>({});
   const [activeAssistantMsgId, setActiveAssistantMsgId] = useState<string | null>(null);
-  const [pendingProposal, setPendingProposal] = useState<PendingProposal | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const handledFollowupRef = useRef<{ key: string; at: number } | null>(null);
+
+  const approvals = useApprovalStore((s) => s.items);
+  const initApprovals = useApprovalStore((s) => s.init);
+  const removeLocalApproval = useApprovalStore((s) => s.removeLocal);
+
+  const pendingProposal = useMemo<PendingProposal | null>(() => {
+    for (let i = approvals.length - 1; i >= 0; i -= 1) {
+      const approval = approvals[i];
+      if (approval.kind === "escalation" && approval.mission_id === missionId) {
+        return parseEscalationApproval(approval);
+      }
+    }
+    return null;
+  }, [approvals, missionId]);
+
+  // 确保全局审批 store 已初始化（正常由 ApprovalCenter 负责；这里幂等兜底）。
+  useEffect(() => {
+    void initApprovals();
+  }, [initApprovals]);
 
   // 加载历史
   useEffect(() => {
@@ -71,22 +139,6 @@ export function MissionChatPanel({ missionId, enabled, onFollowupCreated }: Miss
     };
   }, [missionId]);
 
-  // 订阅 followup-proposed
-  useEffect(() => {
-    let unlisten: (() => void) | null = null;
-    onFollowupProposed((payload) => {
-      if (payload.missionId !== missionId) return;
-      setPendingProposal(payload);
-    })
-      .then((fn) => {
-        unlisten = fn;
-      })
-      .catch(() => {});
-    return () => {
-      if (unlisten) unlisten();
-    };
-  }, [missionId]);
-
   // 滚动到底部
   useEffect(() => {
     if (scrollRef.current) {
@@ -108,6 +160,43 @@ export function MissionChatPanel({ missionId, enabled, onFollowupCreated }: Miss
       setError(formatBackendError(err));
     }
   }, [missionId]);
+
+  /**
+   * 统一处理 escalation 结果（无论用户在本面板、Thread 内联卡片还是 ApprovalCenter 操作）。
+   * 同时被命令返回值与 `followup-resolved` 事件触发，用 ref 做 2 秒去重避免重复跳转。
+   */
+  const handleFollowupOutcome = useCallback(
+    (status: string, childMissionId: string | null, repoPath: string | null) => {
+      const key = `${status}:${childMissionId ?? ""}`;
+      const now = Date.now();
+      const prev = handledFollowupRef.current;
+      if (prev && prev.key === key && now - prev.at < 2000) return;
+      handledFollowupRef.current = { key, at: now };
+      void refreshHistory();
+      if (status === "approved" && childMissionId && repoPath) {
+        onFollowupCreated?.(childMissionId, repoPath);
+      } else if (status === "rejected") {
+        setForceDirect(true);
+      }
+    },
+    [onFollowupCreated, refreshHistory],
+  );
+
+  // 订阅统一 escalation 结果事件（覆盖从其他入口操作的情形）。
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    onFollowupResolved((payload) => {
+      if (payload.missionId !== missionId) return;
+      handleFollowupOutcome(payload.status, payload.childMissionId, payload.repoPath);
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [missionId, handleFollowupOutcome]);
 
   const handleSend = useCallback(
     async (overrideDirect?: boolean) => {
@@ -141,37 +230,50 @@ export function MissionChatPanel({ missionId, enabled, onFollowupCreated }: Miss
   const handleConfirmProposal = useCallback(
     async (proposal: PendingProposal) => {
       setBusy(true);
+      setError(null);
       try {
-        const resp = await commands.confirmFollowupProposal({
-          parent_mission_id: missionId,
-          title: proposal.title,
-          request_summary: proposal.requestSummary,
+        const resp = await commands.resolveApproval({
+          request_id: proposal.approvalId,
+          decision: "approved",
+          note: null,
         });
-        setPendingProposal(null);
+        removeLocalApproval(proposal.approvalId);
         await refreshHistory();
-        onFollowupCreated?.(resp.child_mission_id, resp.repo_path);
+        handleFollowupOutcome(
+          resp.final_status,
+          resp.child_mission_id ?? null,
+          resp.repo_path ?? null,
+        );
       } catch (err) {
         setError(formatBackendError(err));
       } finally {
         setBusy(false);
       }
     },
-    [missionId, onFollowupCreated, refreshHistory],
+    [handleFollowupOutcome, refreshHistory, removeLocalApproval],
   );
 
-  const handleRejectProposal = useCallback(async () => {
-    setBusy(true);
-    try {
-      await commands.rejectFollowupProposal(missionId);
-      setPendingProposal(null);
-      setForceDirect(true);
-      await refreshHistory();
-    } catch (err) {
-      setError(formatBackendError(err));
-    } finally {
-      setBusy(false);
-    }
-  }, [missionId, refreshHistory]);
+  const handleRejectProposal = useCallback(
+    async (proposal: PendingProposal) => {
+      setBusy(true);
+      setError(null);
+      try {
+        const resp = await commands.resolveApproval({
+          request_id: proposal.approvalId,
+          decision: "rejected",
+          note: null,
+        });
+        removeLocalApproval(proposal.approvalId);
+        await refreshHistory();
+        handleFollowupOutcome(resp.final_status, null, null);
+      } catch (err) {
+        setError(formatBackendError(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [handleFollowupOutcome, refreshHistory, removeLocalApproval],
+  );
 
   const renderedMessages = useMemo(() => {
     return history.map((msg) => {
@@ -198,7 +300,7 @@ export function MissionChatPanel({ missionId, enabled, onFollowupCreated }: Miss
   }
 
   return (
-    <div className={styles.container}>
+    <div className={styles.container} data-component="MissionChatPanel">
       <div className={styles.header}>
         <span className={styles.title}>{t("chat.title")}</span>
         {forceDirect ? (
@@ -278,7 +380,7 @@ export function MissionChatPanel({ missionId, enabled, onFollowupCreated }: Miss
             <Button
               variant="secondary"
               size="sm"
-              onClick={handleRejectProposal}
+              onClick={() => handleRejectProposal(pendingProposal)}
               disabled={busy}
             >
               {t("chat.proposalReject")}

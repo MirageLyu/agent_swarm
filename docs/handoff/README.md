@@ -1,6 +1,6 @@
 # Handoff 会话上下文传递使用说明
 
-本文档说明 Miragenty 仓库内的 Handoff / Context Transfer 能力。该能力只复刻已有开源模式，不引入新的复杂上下文系统。
+本文档说明 AgentSwarm 仓库内的 Handoff / Context Transfer 能力。该能力只复刻已有开源模式，不引入新的复杂上下文系统。
 
 ## 能力来源
 
@@ -21,7 +21,7 @@ Handoff 是当前任务/session 状态，不替代：
 - `CLAUDE.md`：项目级规则；
 - transcript：完整历史；
 - Mission Contract：任务范围和验收标准；
-- Task Handoff Packet：Miragenty mission 内 task-to-task 上下文；
+- Task Handoff Packet：AgentSwarm mission 内 task-to-task 上下文；
 - Mission Report：结案报告和交付物说明。
 
 ## `/handoff`
@@ -242,7 +242,7 @@ node scripts/verify-handoff-baseline.mjs
 Rust skill registry 验证：
 
 ```bash
-cargo test -q -p miragenty skills::registry::tests:: --manifest-path src-tauri/Cargo.toml
+cargo test -q -p agent_swarm skills::registry::tests:: --manifest-path src-tauri/Cargo.toml
 ```
 
 ## 安全原则

@@ -156,13 +156,13 @@ pub struct AppConfig {
     pub agent_fallback_sticky: bool,
 
     // ---- Single-Agent Uplift P2-1 Phase C: Command Hook 启用开关 ----
-    /// 是否允许加载 `<workspace>/.miragenty/hooks.json` 中定义的 CommandHook。
+    /// 是否允许加载 `<workspace>/.agent_swarm/hooks.json` 中定义的 CommandHook。
     ///
     /// **默认 false**——CommandHook 让 agent 经 `sh -c` 执行任意命令，是 RCE 入口。
     /// 用户必须 explicit 在 Settings → Developer 打开此开关。
     ///
     /// 开启后仍受三层防护：
-    /// 1. 只读 workspace 内 `.miragenty/hooks.json`（不接受 user-global 路径，
+    /// 1. 只读 workspace 内 `.agent_swarm/hooks.json`（不接受 user-global 路径，
     ///    避免恶意 mission 指令引导改全局配置）
     /// 2. 每个 command hook 60s timeout
     /// 3. stdout JSON 解析失败 / 非 0 退出 → 退化为 InjectMessage(warning)，
@@ -236,6 +236,11 @@ pub struct AppConfig {
     /// 本地 skip-list、write/edit/shell 一律不缓存。宁可 miss 也不返回过期内容。
     #[serde(default = "default_true")]
     pub enable_exploration_cache: bool,
+
+    /// CodeAgentCLI 可执行文件路径覆盖。空字符串 = 自动探测
+    /// （`harness::resolve_codeagent_binary` 的环境变量 / 打包资源 / 开发回退）。
+    #[serde(default)]
+    pub codeagent_binary: String,
 }
 
 /// FM-14: 审批策略；持久化到 config.json，前端在 Settings 里编辑。
@@ -338,7 +343,7 @@ fn default_chat_commit_soft_lines() -> u32 {
 }
 
 fn default_language() -> String {
-    "en-US".to_string()
+    "zh-CN".to_string()
 }
 
 /// 默认 tool_summary 小模型：`deepseek-v4-flash`。
@@ -458,6 +463,7 @@ impl Default for AppConfig {
             max_iterations_per_task: default_max_iterations_per_task(),
             rework_auto_trigger_evaluator: default_true(),
             enable_exploration_cache: default_true(),
+            codeagent_binary: String::new(),
         }
     }
 }
@@ -567,6 +573,8 @@ pub struct ConfigResponse {
     pub max_iterations_per_task: u32,
     pub rework_auto_trigger_evaluator: bool,
     pub enable_exploration_cache: bool,
+    // CodeAgentCLI harness binary override
+    pub codeagent_binary: String,
 }
 
 #[tauri::command]
@@ -598,6 +606,7 @@ pub fn get_config(app: tauri::AppHandle) -> Result<ConfigResponse, String> {
         max_iterations_per_task: config.max_iterations_per_task,
         rework_auto_trigger_evaluator: config.rework_auto_trigger_evaluator,
         enable_exploration_cache: config.enable_exploration_cache,
+        codeagent_binary: config.codeagent_binary.clone(),
     })
 }
 
@@ -645,6 +654,8 @@ pub struct UpdateConfigRequest {
     pub max_iterations_per_task: Option<u32>,
     pub rework_auto_trigger_evaluator: Option<bool>,
     pub enable_exploration_cache: Option<bool>,
+    // CodeAgentCLI harness binary override
+    pub codeagent_binary: Option<String>,
 }
 
 #[tauri::command]
@@ -744,6 +755,9 @@ pub fn update_config(app: tauri::AppHandle, request: UpdateConfigRequest) -> Res
         }
         if let Some(v) = request.enable_exploration_cache {
             config.enable_exploration_cache = v;
+        }
+        if let Some(v) = request.codeagent_binary {
+            config.codeagent_binary = v.trim().to_string();
         }
         if let Some(lang) = request.language {
             // 仅接受白名单内的 BCP 47 tag，避免脏数据。

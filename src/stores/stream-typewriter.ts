@@ -45,6 +45,9 @@ const ADAPTIVE_BACKLOG_THRESHOLD = 4 * 1024;
 const ADAPTIVE_TARGET_DRAIN_SECS = 1.5;
 /// 假设 60fps。
 const FPS_ASSUMPTION = 60;
+/// 待消费队列上限（字符，保留尾部）。上游若持续以高于放映速率灌入，
+/// 队列无限增长会把 WebContent 内存吃爆；展示只需要最近一段，旧内容直接丢弃。
+const PENDING_BUF_MAX = 64 * 1024;
 
 const raf: (cb: () => void) => number =
   typeof requestAnimationFrame === "function"
@@ -101,6 +104,9 @@ export function enqueueStreamChunk(agentId: string, content: string) {
   }
 
   state.buffer += content;
+  if (state.buffer.length > PENDING_BUF_MAX) {
+    state.buffer = state.buffer.slice(state.buffer.length - PENDING_BUF_MAX);
+  }
   scheduleDrain(agentId);
 }
 
@@ -114,7 +120,8 @@ export function flushStreamNow(agentId: string) {
     appendToStore(agentId, state.buffer);
     state.buffer = "";
   }
-  state.scheduled = false;
+  // 不要动 scheduled：已排队的 RAF 仍会跑，drainOnce 看到空 buffer 自然退出。
+  // 清掉标志会让紧随其后的 enqueue 再排一个 RAF，造成重复调度。
 }
 
 /// 清空 pending（不 flush）。agent 被 store 删除 / clearStream 时调。

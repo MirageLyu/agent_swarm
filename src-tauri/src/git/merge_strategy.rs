@@ -234,7 +234,7 @@ pub fn merge_branch_ref_only(
 
     let sig = repo
         .signature()
-        .or_else(|_| git2::Signature::now("Miragenty", "miragenty@localhost"))
+        .or_else(|_| git2::Signature::now("AgentSwarm", "agent_swarm@localhost"))
         .context("Failed to create signature")?;
 
     // 关键：update_ref = None，不动 HEAD；写完 commit 后手工更新 target ref。
@@ -303,6 +303,8 @@ mod tests {
 
     fn init_repo(dir: &PathBuf) -> Repository {
         let repo = Repository::init(dir).expect("init");
+        // Deterministic branch name regardless of global init.defaultBranch.
+        repo.set_head("refs/heads/main").unwrap();
         let sig = git2::Signature::now("Test", "test@test.local").unwrap();
         let tree_id = {
             let mut index = repo.index().unwrap();
@@ -311,7 +313,6 @@ mod tests {
         let tree = repo.find_tree(tree_id).unwrap();
         repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
             .unwrap();
-        repo.set_head("refs/heads/main").unwrap();
         drop(tree);
         repo
     }

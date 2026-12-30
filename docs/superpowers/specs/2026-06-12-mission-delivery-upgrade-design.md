@@ -5,7 +5,7 @@ Status: Approved design
 
 ## Problem
 
-Miragenty currently has a strong execution plane for planning, running DAG tasks, merging worktrees, publishing artifacts, and generating reports. The completed-state product experience is weaker:
+AgentSwarm currently has a strong execution plane for planning, running DAG tasks, merging worktrees, publishing artifacts, and generating reports. The completed-state product experience is weaker:
 
 1. Downstream DAG nodes receive file state and some artifact metadata, but not enough structured upstream context. Agents can waste time rediscovering decisions, commands, caveats, and reusable findings.
 2. After a mission finishes, users may not know what was actually delivered, where it is, how to run it, or whether it was validated. This is especially visible for app-building missions, but the problem is broader than `.app`, `.dmg`, or `.pkg` files.

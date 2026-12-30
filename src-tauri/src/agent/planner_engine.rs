@@ -11,17 +11,18 @@
 //! 与现有 `AgentEngine` 暂时**并行**存在：S2 提取共享 trait 后再统一。
 //! 这样避免 S1 把 Coding Agent 主路径搅乱。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use async_trait::async_trait;
 use serde::Serialize;
 use tauri::{Emitter, Manager};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use crate::agent::engine::compute_escalated_cap;
 use crate::agent::planner::{parse_and_validate, PlannerError, PlannerOutput};
 use crate::agent::planner_fetch::FetchPolicy;
 use crate::agent::planner_state::{ContractGuardrail, PlannerState};
@@ -30,10 +31,11 @@ use crate::agent::planner_tools::{
 };
 use crate::commands::ConfigManager;
 use crate::db::{queries, Database};
-use crate::llm::{
-    stream_chat_with_idle_guard_full, ContentBlock, LlmProvider, LlmRequest, Message, MessageRole,
-    StreamChunk, StreamChunkKind, DEFAULT_STREAM_IDLE_TIMEOUT,
+use crate::harness::{
+    AcpPermissionPolicy, CustomTool, CustomToolHandler, CustomToolResult,
+    HarnessEvent, HarnessProfile, HarnessRequest, ToolAllowListPermissionHandler,
 };
+use crate::llm::LlmProvider;
 
 /// 单次 plan_mission 的总超时（wall-clock 兜底）。
 ///
@@ -46,32 +48,27 @@ use crate::llm::{
 ///    用户可在 Settings 调整，对超长 mission 提供逃生通道。
 /// 3. **Step 上限**（`PLANNER_MAX_STEPS`）独立兜底，防止死循环。
 const PLANNER_FALLBACK_WALL_TIMEOUT: Duration = Duration::from_secs(600);
-/// 最大 LLM 迭代次数（每次 = 一轮 stream_chat）。
-///
-/// 仅作为 `AppConfig.planner_max_steps` 缺省时的兜底——之前这个常量是**唯一**
-/// 真源，配置项写了却没人读，用户在 Settings 调大完全不生效。
-const PLANNER_FALLBACK_MAX_STEPS: u32 = 80;
-/// 单次 LLM 输出 token 上限的兜底值。真源是 `AppConfig.planner_max_output_tokens`。
-const PLANNER_FALLBACK_MAX_OUTPUT_TOKENS: u32 = 16384;
 
 /// 撞顶已到升档上限后，"请缩短思考"这条提示最多重发几次。
 ///
 /// 2 次而非无限：这条提示对**偶发**的过度思考有效（换个说法模型就收敛了），
 /// 但如果模型在这个任务上稳定需要超预算的推理，再多说几遍也只是烧钱和拖时间。
 /// 2 次之后转成一条能照着做的错误，比让用户盯着转圈更诚实。
+#[cfg(test)]
 const PLANNER_TRUNCATION_NUDGE_LIMIT: u32 = 2;
 
 /// 连续几轮"只有散文没有工具调用"就放弃。
 ///
 /// **连续**是关键：旧代码用的是 `iteration >= 2`（累计），跑了 30 轮工具调用、
 /// 第 31 轮偶发一次散文也会立刻 abort，把前面 30 轮的规划成果一起丢掉。
+#[cfg(test)]
 const PLANNER_PROSE_STREAK_LIMIT: u32 = 2;
 
 /// FM-15 FR-06.1 (S1 缩减版): Planner Agent Loop system prompt。
 /// 不含 skill / artifact / contract / fetch_url——这些将在 S2/S3/S4 加入。
-pub const PLANNER_SYSTEM_PROMPT_V2: &str = r#"# Mission Planner Agent (Miragenty)
+pub const PLANNER_SYSTEM_PROMPT_V2: &str = r#"# Mission Planner Agent (AgentSwarm)
 
-You are Miragenty's Mission Planner. Your job is to break a user requirement
+You are AgentSwarm's Mission Planner. Your job is to break a user requirement
 into a directed acyclic Task graph that downstream coding agents will execute
 autonomously.
 
@@ -86,7 +83,10 @@ autonomously.
    immediately; on validation error, fix the input and retry the same tool.
 4. **Wire** — Use `add_dependency` to declare upstream relationships.
    A → B means B consumes information / artifacts from A. Pure time-ordering
-   without information flow is NOT a dependency.
+   without information flow is NOT a dependency. Declare **direct predecessors
+   only**: if A → B → C, then C depends on B, not on A. Redundant transitive
+   edges are pruned automatically — keep the graph minimal so its visual DAG
+   stays readable.
 5. **Validate** — Call `validate_plan`; if any issue is reported, fix it
    (revise_task / drop_task / add_dependency) and re-validate.
 6. **Finalize** — When `validate_plan` returns zero issues, call
@@ -131,8 +131,9 @@ consume. They are how information flows along the DAG.
   `consumes_artifacts` using the form `<upstream_task_id>.<local_name>`
   (e.g. `T1.api_spec`).
 - The runtime enforces that the producing task is in the consumer's
-  *transitive* `depends_on` closure. If you declare a consumes-edge, also
-  declare the depends_on edge — otherwise validation will reject the plan.
+  *transitive* `depends_on` closure. If you declare a consumes-edge without
+  any dependency path to the producer, validation will reject the plan — wire
+  the nearest direct dependency instead of repeating every ancestor.
 - Self-contained tasks may have an empty `produces_artifacts`; that's fine.
 
 ## File scope hints (FR-04)
@@ -186,6 +187,24 @@ These warnings DO NOT block `finalize_plan`, but you should resolve them when
 the cause is a real oversight. If the contract item is intentionally out of
 this DAG (e.g. it's a multi-mission roadmap item), explain it in the final
 text answer rather than silently ignoring it.
+"#;
+
+/// CodeAgentCLI ACP harness 下的工具命名说明（MCP 桥接会把 planner 自定义工具
+/// 暴露为 `agent_swarm_<name>` 模型可见别名）。
+pub const PLANNER_HARNESS_TOOL_NOTE: &str = r#"## Harness tool naming
+
+This session runs on the CodeAgentCLI ACP harness. The AgentSwarm planner tools
+are exposed through the local MCP bridge with the `agent_swarm_` prefix:
+
+- `agent_swarm_list_directory` / `agent_swarm_read_file`
+- `agent_swarm_list_roles` / `agent_swarm_list_skills`
+- `agent_swarm_propose_task` / `agent_swarm_add_dependency` / `agent_swarm_revise_task`
+  / `agent_swarm_drop_task`
+- `agent_swarm_validate_plan` / `agent_swarm_finalize_plan` / `agent_swarm_fetch_url`
+
+Use those exact names. The session runs in read-only plan mode: do not modify
+repository files. Built-in read-only exploration tools are also available, but
+all DAG state must be mutated through the `agent_swarm_*` planner tools above.
 "#;
 
 /// 给前端的流式事件 payload。前端按 `kind` 区分渲染。
@@ -248,6 +267,7 @@ pub struct PlannerRunRequest<'a> {
 /// "produced text without using tools"），而 loop 本体要真 AppHandle + 真 DB +
 /// 真 provider 才能跑，单测进不去。把决策抽成纯函数后，policy 只有一份，
 /// 测试直接断言状态转移。
+#[cfg(test)]
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct NoToolCallState {
     /// 连续撞顶次数，只用于错误文案里的"连撞几次"。
@@ -262,6 +282,7 @@ pub(crate) struct NoToolCallState {
 }
 
 /// 零 tool_call 时的下一步动作。
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NoToolCallAction {
     /// 抬输出预算到 `new_cap`，重发同一 prompt。
@@ -276,6 +297,7 @@ pub(crate) enum NoToolCallAction {
     GiveUpProse,
 }
 
+#[cfg(test)]
 impl NoToolCallState {
     /// 决定零 tool_call 这一轮怎么处理，并就地推进状态。
     ///
@@ -368,25 +390,194 @@ pub enum PlannerEngineError {
 }
 
 pub struct PlannerEngine {
-    provider: Arc<dyn LlmProvider>,
     model: String,
     repo_root: PathBuf,
     app_handle: tauri::AppHandle,
 }
 
+/// MCP bridge handler exposing every planner tool to CodeAgentCLI.
+struct PlannerMcpHandler {
+    executor: PlannerToolExecutor,
+    finalized: std::sync::Mutex<Option<PlannerOutput>>,
+}
+
+impl std::fmt::Debug for PlannerMcpHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlannerMcpHandler").finish()
+    }
+}
+
+#[async_trait]
+impl CustomToolHandler for PlannerMcpHandler {
+    fn tools(&self) -> Vec<CustomTool> {
+        planner_tool_definitions()
+            .into_iter()
+            .map(|tool| {
+                CustomTool::new(tool.name, tool.description, tool.input_schema)
+                    // Planner runs in ACP `plan` mode; advertise the custom
+                    // tools as read-only so CodeAgentCLI lets them through
+                    // while blocking built-in file mutation tools.
+                    .with_read_only_hint(true)
+            })
+            .collect()
+    }
+
+    async fn call_tool(&self, name: &str, input: serde_json::Value) -> CustomToolResult {
+        let result = self.executor.execute(name, &input).await;
+        if let Some(out) = result.finalized {
+            if let Ok(mut slot) = self.finalized.lock() {
+                *slot = Some(out);
+            }
+        }
+        if result.output.is_error {
+            CustomToolResult::err(result.output.content)
+        } else {
+            CustomToolResult::ok(result.output.content)
+        }
+    }
+}
+
+fn build_planner_user_text(
+    repo_root: &Path,
+    description: &str,
+    contract_block: Option<&str>,
+) -> String {
+    if let Some(contract_text) = contract_block {
+        format!(
+            "User requirement:\n\n{description}\n\nRepository root: {}\n\n\
+             ## Mission Contract (signed via Pre-flight)\n\n{contract_text}\n\n\
+             Treat the contract above as authoritative: do not propose tasks that violate \
+             Exclusions, and ensure every Scope item is covered by at least one task.",
+            repo_root.display()
+        )
+    } else {
+        format!(
+            "User requirement:\n\n{description}\n\nRepository root: {}",
+            repo_root.display()
+        )
+    }
+}
+
+fn planner_harness_profile() -> HarnessProfile {
+    let mut profile = HarnessProfile::planner();
+    profile.system_prompt = Some(PLANNER_SYSTEM_PROMPT_V2.to_string());
+    profile.append_system_prompt = Some(PLANNER_HARNESS_TOOL_NOTE.to_string());
+    profile.permission_mode = Some("plan".to_string());
+    profile.no_session_persistence = Some(true);
+    // ACP only accepts a permission mode (not a tool list); plan mode blocks
+    // writes and `planner_permission_allowlist` auto-approves only the
+    // intended read-only/MCP tools without user interaction.
+    profile.tool_policy.builtin = None;
+    profile.tool_policy.allowed = planner_tool_definitions()
+        .into_iter()
+        .map(|tool| format!("mcp__agent_swarm__{}", tool.name))
+        .collect();
+    profile
+}
+
+/// Planner 的非交互式权限白名单：只自动放行只读内置工具与 planner MCP
+/// 工具，其余任何权限请求立即拒绝，不进入用户审批队列（planner 运行期间
+/// 不应因工具授权而停顿）。`plan` 模式本身还会拒绝写文件/写类 Bash，
+/// 形成双保险。
+fn planner_permission_allowlist() -> ToolAllowListPermissionHandler {
+    let mut allowed: Vec<String> = vec![
+        "Read".to_string(),
+        "Glob".to_string(),
+        "Grep".to_string(),
+    ];
+    allowed.extend(
+        planner_tool_definitions()
+            .into_iter()
+            .map(|tool| format!("mcp__agent_swarm__{}", tool.name)),
+    );
+    ToolAllowListPermissionHandler::new(allowed)
+}
+
+fn display_harness_tool_name(name: &str) -> String {
+    name.strip_prefix("agent_swarm_")
+        .or_else(|| name.strip_prefix("mcp__agent_swarm__"))
+        .unwrap_or(name)
+        .to_string()
+}
+
+fn persist_planner_step(
+    app_handle: &tauri::AppHandle,
+    session_id: &str,
+    step_no: i64,
+    kind: &str,
+    tool_name: Option<&str>,
+    tool_args: Option<&str>,
+    tool_result: Option<&str>,
+    text_content: Option<&str>,
+    tokens_used: i64,
+) {
+    let Some(db) = app_handle.try_state::<Database>() else {
+        return;
+    };
+    let id = Uuid::new_v4().to_string();
+    if let Err(e) = db.with_conn(|conn| {
+        queries::insert_planner_step(
+            conn,
+            &id,
+            session_id,
+            step_no,
+            kind,
+            tool_name,
+            tool_args,
+            tool_result,
+            text_content,
+            tokens_used,
+        )
+    }) {
+        tracing::warn!("insert_planner_step failed: {e}");
+    }
+}
+
+fn emit_planner_step(app_handle: &tauri::AppHandle, payload: &PlannerStepEvent) {
+    let _ = app_handle.emit("planner-step", payload);
+}
+
 impl PlannerEngine {
     pub fn new(
-        provider: Arc<dyn LlmProvider>,
+        _provider: Arc<dyn LlmProvider>,
         model: String,
         repo_root: PathBuf,
         app_handle: tauri::AppHandle,
     ) -> Self {
         Self {
-            provider,
             model,
             repo_root,
             app_handle,
         }
+    }
+
+    async fn build_planner_executor(
+        &self,
+        session_id: &str,
+        contract_guardrail: Option<ContractGuardrail>,
+    ) -> PlannerToolExecutor {
+        let state = Arc::new(Mutex::new(PlannerState::new()));
+        if let Some(guardrail) = contract_guardrail {
+            if !guardrail.is_empty() {
+                state.lock().await.set_contract(guardrail);
+            }
+        }
+        let mut executor = PlannerToolExecutor::new(self.repo_root.clone(), state);
+
+        // FM-15 v2.2 (S3-4) + FM-14 重构：装载 fetch_url runtime。
+        // policy 来自 AppConfig；用户确认走统一 ApprovalCoordinator（在 fetch_url 内部
+        // 通过 try_state 拿，无需在 runtime 里持有）。
+        if let Some(cfg) = self.app_handle.try_state::<ConfigManager>() {
+            let policy = FetchPolicy::from_app_config(&cfg.get_config_snapshot());
+            executor = executor.with_fetch_runtime(PlannerFetchRuntime {
+                session_id: session_id.to_string(),
+                app_handle: self.app_handle.clone(),
+                policy,
+            });
+        } else {
+            tracing::warn!("[planner_engine] fetch_url disabled: ConfigManager not registered");
+        }
+        executor
     }
 
     /// Backward-compatible: 旧的 plan_mission 调用方一直用 `(description, mission_id)`，
@@ -513,6 +704,8 @@ impl PlannerEngine {
         }
     }
 
+    /// Planner harness entry：CodeAgentCLI ACP 负责 agent loop，
+    /// AgentSwarm 通过本地 MCP bridge 注入全部 planner 工具（含 `finalize_plan`）。
     async fn drive_loop(
         &self,
         session_id: &str,
@@ -520,412 +713,221 @@ impl PlannerEngine {
         contract_block: Option<&str>,
         contract_guardrail: Option<ContractGuardrail>,
     ) -> Result<PlannerLoopOutcome, PlannerEngineError> {
-        let state = Arc::new(Mutex::new(PlannerState::new()));
-        if let Some(guardrail) = contract_guardrail {
-            if !guardrail.is_empty() {
-                state.lock().await.set_contract(guardrail);
-            }
-        }
-        let mut executor = PlannerToolExecutor::new(self.repo_root.clone(), state.clone());
+        let executor = self
+            .build_planner_executor(session_id, contract_guardrail)
+            .await;
+        let handler = Arc::new(PlannerMcpHandler {
+            executor,
+            finalized: std::sync::Mutex::new(None),
+        });
 
-        // FM-15 v2.2 (S3-4) + FM-14 重构：装载 fetch_url runtime。
-        // policy 来自 AppConfig；用户确认走统一 ApprovalCoordinator（在 fetch_url 内部
-        // 通过 try_state 拿，无需在 runtime 里持有）。
-        if let Some(cfg) = self.app_handle.try_state::<ConfigManager>() {
-            let policy = FetchPolicy::from_app_config(&cfg.get_config_snapshot());
-            executor = executor.with_fetch_runtime(PlannerFetchRuntime {
-                session_id: session_id.to_string(),
-                app_handle: self.app_handle.clone(),
-                policy,
-            });
-        } else {
-            tracing::warn!("[planner_engine] fetch_url disabled: ConfigManager not registered");
-        }
-
-        let tools = planner_tool_definitions();
-
-        // FM-15 v2.2 (S2): 当 mission 走 Pre-flight → 签约链路时，把已澄清的 contract
-        // 作为首轮 user message 的一部分注入。S4 会做格式化 / guardrail，本期裸 dump 即可。
-        let user_text = if let Some(contract_text) = contract_block {
-            format!(
-                "User requirement:\n\n{description}\n\nRepository root: {}\n\n\
-                ## Mission Contract (signed via Pre-flight)\n\n{contract_text}\n\n\
-                Treat the contract above as authoritative: do not propose tasks that violate \
-                Exclusions, and ensure every Scope item is covered by at least one task.",
-                self.repo_root.display()
-            )
-        } else {
-            format!(
-                "User requirement:\n\n{description}\n\nRepository root: {}",
-                self.repo_root.display()
-            )
-        };
-
-        let user_message = Message {
-            role: MessageRole::User,
-            content: vec![ContentBlock::Text { text: user_text }],
-            cache_control: None,
-        };
-        let mut messages: Vec<Message> = vec![user_message];
-
-        let mut iteration: u32 = 0;
-        let mut step_no: i64 = 0;
-        let mut total_tokens: u64 = 0;
-
-        // 两个上限从配置读，常量只作兜底。之前 max_steps 写死 30 而配置项
-        // `planner_max_steps`（默认 80）从头到尾没人读过。
-        let (max_steps, base_cap) = self
+        let cfg = self
             .app_handle
             .try_state::<ConfigManager>()
-            .map(|c| {
-                let snap = c.get_config_snapshot();
-                (
-                    snap.planner_max_steps.max(1),
-                    snap.planner_max_output_tokens.max(1024),
-                )
-            })
-            .unwrap_or((
-                PLANNER_FALLBACK_MAX_STEPS,
-                PLANNER_FALLBACK_MAX_OUTPUT_TOKENS,
+            .map(|mgr| mgr.get_config_snapshot())
+            .unwrap_or_default();
+        let provider_key = if cfg.api_keys.contains_key(&cfg.provider) {
+            cfg.provider.clone()
+        } else {
+            "default".to_string()
+        };
+        let api_key = cfg.api_keys.get(&provider_key).cloned().unwrap_or_default();
+        if api_key.trim().is_empty() {
+            return Err(PlannerEngineError::Llm(
+                "Planner: no API key configured for CodeAgentCLI harness".into(),
             ));
+        }
 
-        // 当前生效的输出预算。撞顶（`stop_reason=length` 且零 tool_call）时升一档
-        // 重试，见下方 truncation 分支。
-        let mut current_cap = base_cap;
-        // 零 tool_call 的连击状态机。行为契约与单测见 [`NoToolCallState`]。
-        let mut no_tool = NoToolCallState::default();
+        let env = crate::harness::enterprise_env(
+            &cfg.provider,
+            &cfg.base_url,
+            &api_key,
+            &self.model,
+        );
+        let backend = crate::harness::build_harness_backend(
+            &cfg.codeagent_binary,
+            AcpPermissionPolicy::AutoAllow,
+        );
 
-        loop {
-            if iteration >= max_steps {
-                return Err(PlannerEngineError::StepBudgetExhausted(max_steps));
-            }
-            iteration += 1;
+        let permission_handler = Arc::new(planner_permission_allowlist());
+        let user_text = build_planner_user_text(&self.repo_root, description, contract_block);
+        let profile = planner_harness_profile();
+        let request = HarnessRequest::new(
+            self.repo_root.clone(),
+            self.model.clone(),
+            user_text,
+            profile,
+        )
+        .with_custom_tools(handler.clone())
+        .with_permission_handler(permission_handler);
+        let mut request = request;
+        request.env = env;
 
-            let request = LlmRequest {
-                model: self.model.clone(),
-                system: Some(PLANNER_SYSTEM_PROMPT_V2.to_string()),
-                messages: messages.clone(),
-                tools: tools.clone(),
-                max_tokens: current_cap,
-                provider_extras: None,
-            };
-
-            let response = self.call_llm_streaming(request).await?;
-            total_tokens += response.usage.input_tokens + response.usage.output_tokens;
-
-            // 持久化文本输出（供前端事后回溯）
-            for block in &response.content {
-                if let ContentBlock::Text { text } = block {
-                    if !text.trim().is_empty() {
-                        step_no += 1;
-                        self.persist_step(
-                            session_id,
-                            step_no,
-                            "text",
-                            None,
-                            None,
-                            None,
-                            Some(text),
-                            response.usage.output_tokens as i64,
-                        );
-                        self.emit_step(&PlannerStepEvent {
-                            session_id: session_id.to_string(),
-                            step_no,
-                            kind: "text".into(),
-                            tool_name: None,
-                            tool_args: None,
-                            tool_result: None,
-                            text_content: Some(text.clone()),
-                            error: None,
-                        });
-                    }
-                }
-            }
-
-            // 收集本轮所有 tool_use
-            let tool_uses: Vec<(String, String, serde_json::Value)> = response
-                .content
-                .iter()
-                .filter_map(|b| match b {
-                    ContentBlock::ToolUse { id, name, input } => {
-                        Some((id.clone(), name.clone(), input.clone()))
-                    }
-                    _ => None,
-                })
-                .collect();
-
-            // 把 assistant 消息推进 history
-            messages.push(Message {
-                role: MessageRole::Assistant,
-                content: response.content.clone(),
-                cache_control: None,
-            });
-
-            if tool_uses.is_empty() {
-                // 决策全在 [`NoToolCallState::advance`]（纯函数、有单测），这里只负责
-                // 把决策落到 messages / cap / 事件上。
-                let truncated =
-                    crate::agent::stop_reason_is_truncation(&response.stop_reason);
-                let escalated =
-                    compute_escalated_cap(self.provider.name(), &self.model, current_cap);
-                let action = no_tool.advance(
-                    truncated,
-                    current_cap,
-                    escalated,
-                    PLANNER_TRUNCATION_NUDGE_LIMIT,
-                    PLANNER_PROSE_STREAK_LIMIT,
+        let step_counter = Arc::new(AtomicI64::new(0));
+        let app_handle = self.app_handle.clone();
+        let session_owned = session_id.to_string();
+        let step_ref = step_counter.clone();
+        let sink = move |event: HarnessEvent| match event {
+            HarnessEvent::TextDelta { text } => {
+                let _ = app_handle.emit(
+                    "planner-stream",
+                    serde_json::json!({
+                        "kind": "text_delta",
+                        "content": text,
+                    }),
                 );
-
-                // 升档 / nudge 两条路都要 pop 掉半截 assistant 消息：它们都等于
-                // 重发，留着被砍断的输出 + 同样的 prompt，模型行为不确定。
-                // 同 engine.rs P1-3 升档分支的处理。
-                let pop_truncated_assistant = |messages: &mut Vec<Message>| {
-                    if matches!(messages.last().map(|m| &m.role), Some(MessageRole::Assistant)) {
-                        messages.pop();
-                    }
-                };
-
-                match action {
-                    NoToolCallAction::EscalateCap { old_cap, new_cap } => {
-                        current_cap = new_cap;
-                        pop_truncated_assistant(&mut messages);
-                        tracing::warn!(
-                            session_id = %session_id,
-                            iteration,
-                            old_cap,
-                            new_cap,
-                            "planner output truncated with zero tool calls; escalating cap and retrying same prompt"
-                        );
-                        self.emit_step(&PlannerStepEvent {
-                            session_id: session_id.to_string(),
-                            step_no,
-                            kind: "text".into(),
-                            tool_name: None,
-                            tool_args: None,
-                            tool_result: None,
-                            text_content: Some(format!(
-                                "模型输出在 {old_cap} token 处被截断且未产生工具调用，\
-                                 已自动把输出预算升到 {new_cap} 重试。"
-                            )),
-                            error: None,
-                        });
-                        continue;
-                    }
-                    NoToolCallAction::NudgeShorterReasoning { cap, nudge } => {
-                        pop_truncated_assistant(&mut messages);
-                        tracing::warn!(
-                            session_id = %session_id,
-                            iteration,
-                            cap,
-                            nudge,
-                            "planner truncated at max cap; asking model to shorten reasoning"
-                        );
-                        messages.push(Message {
-                            role: MessageRole::User,
-                            content: vec![ContentBlock::Text {
-                                text: format!(
-                                    "[System] Your previous response hit the {cap}-token \
-                                     output limit before emitting any tool call — the entire budget \
-                                     went to internal reasoning. Do NOT reason at length. Emit ONE \
-                                     tool call immediately as your very first output, with minimal \
-                                     preamble. If you were mid-plan, call propose_task for the next \
-                                     single task rather than re-deriving the whole plan."
-                                ),
-                            }],
-                            cache_control: None,
-                        });
-                        continue;
-                    }
-                    NoToolCallAction::GiveUpTruncated { cap, attempts } => {
-                        return Err(PlannerEngineError::OutputTruncated { cap, attempts });
-                    }
-                    NoToolCallAction::GiveUpProse => {
-                        return Err(PlannerEngineError::Llm(format!(
-                            "Planner returned no tool call twice in a row (stop_reason={}). \
-                             The model is answering in prose instead of driving the planning tools.",
-                            response.stop_reason
-                        )));
-                    }
-                    NoToolCallAction::NudgeUseTools => {}
-                }
-                messages.push(Message {
-                    role: MessageRole::User,
-                    content: vec![ContentBlock::Text {
-                        text: "Please continue using tools (list_directory / list_roles / \
-                              propose_task / validate_plan / finalize_plan). Do not produce \
-                              free-form text without a tool call."
-                            .into(),
-                    }],
-                    cache_control: None,
-                });
-                continue;
             }
-
-            no_tool.on_tool_round();
-
-            // 依次执行每个 tool_use；finalize_plan 命中即终止
-            let mut tool_results: Vec<ContentBlock> = Vec::new();
-            let mut finalized: Option<PlannerOutput> = None;
-
-            for (tool_use_id, name, input) in tool_uses {
-                step_no += 1;
-                let args_str = serde_json::to_string(&input).unwrap_or_default();
-                self.persist_step(
-                    session_id,
-                    step_no,
+            HarnessEvent::AssistantText { text } => {
+                if text.trim().is_empty() {
+                    return;
+                }
+                let step = step_ref.fetch_add(1, Ordering::SeqCst) + 1;
+                persist_planner_step(
+                    &app_handle,
+                    &session_owned,
+                    step,
+                    "text",
+                    None,
+                    None,
+                    None,
+                    Some(&text),
+                    0,
+                );
+                emit_planner_step(
+                    &app_handle,
+                    &PlannerStepEvent {
+                        session_id: session_owned.clone(),
+                        step_no: step,
+                        kind: "text".into(),
+                        tool_name: None,
+                        tool_args: None,
+                        tool_result: None,
+                        text_content: Some(text),
+                        error: None,
+                    },
+                );
+            }
+            HarnessEvent::ToolUse { name, input, .. } => {
+                let name = display_harness_tool_name(&name);
+                let step = step_ref.fetch_add(1, Ordering::SeqCst) + 1;
+                let args = serde_json::to_string(&input).unwrap_or_default();
+                persist_planner_step(
+                    &app_handle,
+                    &session_owned,
+                    step,
                     "tool_call",
                     Some(&name),
-                    Some(&args_str),
+                    Some(&args),
                     None,
                     None,
                     0,
                 );
-                self.emit_step(&PlannerStepEvent {
-                    session_id: session_id.to_string(),
-                    step_no,
-                    kind: "tool_call".into(),
-                    tool_name: Some(name.clone()),
-                    tool_args: Some(args_str.clone()),
-                    tool_result: None,
-                    text_content: None,
-                    error: None,
-                });
-
-                let result = executor.execute(&name, &input).await;
-
-                step_no += 1;
-                let result_content = result.output.content.clone();
-                let kind = if result.output.is_error {
+                emit_planner_step(
+                    &app_handle,
+                    &PlannerStepEvent {
+                        session_id: session_owned.clone(),
+                        step_no: step,
+                        kind: "tool_call".into(),
+                        tool_name: Some(name),
+                        tool_args: Some(args),
+                        tool_result: None,
+                        text_content: None,
+                        error: None,
+                    },
+                );
+            }
+            HarnessEvent::ToolResult {
+                tool_name,
+                content,
+                is_error,
+                ..
+            } => {
+                let name = tool_name
+                    .as_deref()
+                    .map(display_harness_tool_name)
+                    .unwrap_or_default();
+                let step = step_ref.fetch_add(1, Ordering::SeqCst) + 1;
+                let kind = if is_error {
                     "tool_result_error"
                 } else {
                     "tool_result"
                 };
-                self.persist_step(
-                    session_id,
-                    step_no,
+                persist_planner_step(
+                    &app_handle,
+                    &session_owned,
+                    step,
                     kind,
-                    Some(&name),
+                    (!name.is_empty()).then_some(name.as_str()),
                     None,
-                    Some(&result_content),
+                    Some(&content),
                     None,
                     0,
                 );
-                self.emit_step(&PlannerStepEvent {
-                    session_id: session_id.to_string(),
-                    step_no,
-                    kind: kind.to_string(),
-                    tool_name: Some(name.clone()),
-                    tool_args: None,
-                    tool_result: Some(result_content.clone()),
-                    text_content: None,
-                    error: None,
-                });
-
-                tool_results.push(ContentBlock::ToolResult {
-                    tool_use_id,
-                    content: result_content,
-                    is_error: result.output.is_error,
-                });
-
-                if let Some(out) = result.finalized {
-                    finalized = Some(out);
-                }
+                emit_planner_step(
+                    &app_handle,
+                    &PlannerStepEvent {
+                        session_id: session_owned.clone(),
+                        step_no: step,
+                        kind: kind.to_string(),
+                        tool_name: (!name.is_empty()).then_some(name),
+                        tool_args: None,
+                        tool_result: Some(content),
+                        text_content: None,
+                        error: None,
+                    },
+                );
             }
-
-            messages.push(Message {
-                role: MessageRole::User,
-                content: tool_results,
-                cache_control: None,
-            });
-
-            if let Some(out) = finalized {
-                // ---- DAG 一致性 guardrail (FR-06.3) ----
-                // finalize_plan 内部已校验，但作为 belt-and-suspenders 再走一遍序列化-反序列化路径。
-                let serialized = serde_json::to_string(&out).map_err(|e| {
-                    PlannerEngineError::Llm(format!("Cannot serialize finalized plan: {e}"))
-                })?;
-                let revalidated =
-                    parse_and_validate(&serialized).map_err(PlannerEngineError::GuardrailFailed)?;
-                return Ok(PlannerLoopOutcome {
-                    session_id: session_id.to_string(),
-                    output: revalidated,
-                    total_steps: step_no as u32,
-                    total_tokens,
-                });
-            }
-        }
-    }
-
-    /// 走 stream_chat 拉响应：text_delta 通过 `planner-stream` 透传给前端
-    /// （兼容现有 PlannerStreamPanel）；最终 LlmResponse 用于驱动主循环。
-    ///
-    /// 空闲看门狗复用 `llm::stream_guard::stream_chat_with_idle_guard`：
-    /// 任意 chunk 都算活动，超 `DEFAULT_STREAM_IDLE_TIMEOUT` 自动 abort。
-    async fn call_llm_streaming(
-        &self,
-        request: LlmRequest,
-    ) -> Result<crate::llm::LlmResponse, PlannerEngineError> {
-        let (tx, mut rx) = mpsc::channel::<StreamChunk>(256);
-
-        let app_handle = self.app_handle.clone();
-        let forwarder = tokio::spawn(async move {
-            while let Some(chunk) = rx.recv().await {
-                if let StreamChunkKind::TextDelta = chunk.kind {
-                    let _ = app_handle.emit(
-                        "planner-stream",
-                        serde_json::json!({
-                            "kind": "text_delta",
-                            "content": chunk.content,
-                        }),
-                    );
-                }
-            }
-        });
-
-        let result = stream_chat_with_idle_guard_full(
-            self.provider.clone(),
-            request,
-            tx,
-            DEFAULT_STREAM_IDLE_TIMEOUT,
-            tokio_util::sync::CancellationToken::new(),
-            crate::agent::stream_retry_policy_from_config(&self.app_handle),
-        )
-        .await;
-        let _ = forwarder.await;
-
-        result.map_err(|e| PlannerEngineError::Llm(e.user_message_zh()))
-    }
-
-    fn persist_step(
-        &self,
-        session_id: &str,
-        step_no: i64,
-        kind: &str,
-        tool_name: Option<&str>,
-        tool_args: Option<&str>,
-        tool_result: Option<&str>,
-        text_content: Option<&str>,
-        tokens_used: i64,
-    ) {
-        let Some(db) = self.app_handle.try_state::<Database>() else {
-            return;
+            _ => {}
         };
-        let id = Uuid::new_v4().to_string();
-        if let Err(e) = db.with_conn(|conn| {
-            queries::insert_planner_step(
-                conn,
-                &id,
-                session_id,
-                step_no,
-                kind,
-                tool_name,
-                tool_args,
-                tool_result,
-                text_content,
-                tokens_used,
-            )
-        }) {
-            tracing::warn!("insert_planner_step failed: {e}");
+
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let run_result =
+            crate::harness::run_harness(backend.as_ref(), request, cancel, &sink).await;
+        let finalized = handler
+            .finalized
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        let total_tokens = match &run_result {
+            Ok(outcome) => outcome.usage.input_tokens + outcome.usage.output_tokens,
+            Err(_) => 0,
+        };
+
+        if let Some(out) = finalized {
+            // ---- DAG 一致性 guardrail (FR-06.3) ----
+            let serialized = serde_json::to_string(&out).map_err(|e| {
+                PlannerEngineError::Llm(format!("Cannot serialize finalized plan: {e}"))
+            })?;
+            let revalidated =
+                parse_and_validate(&serialized).map_err(PlannerEngineError::GuardrailFailed)?;
+            let total_steps = step_counter.load(Ordering::SeqCst).max(0) as u32;
+            return Ok(PlannerLoopOutcome {
+                session_id: session_id.to_string(),
+                output: revalidated,
+                total_steps,
+                total_tokens,
+            });
+        }
+
+        match run_result {
+            Ok(outcome) => {
+                if outcome.is_error {
+                    let msg = if outcome.errors.is_empty() {
+                        "Planner harness returned an error".to_string()
+                    } else {
+                        outcome.errors.join("; ")
+                    };
+                    Err(PlannerEngineError::Llm(msg))
+                } else {
+                    Err(PlannerEngineError::Llm(
+                        "Planner finished without calling finalize_plan".to_string(),
+                    ))
+                }
+            }
+            Err(crate::harness::HarnessError::Cancelled) => Err(PlannerEngineError::Llm(
+                "Planner harness run was cancelled".to_string(),
+            )),
+            Err(e) => Err(PlannerEngineError::Llm(e.to_string())),
         }
     }
 
@@ -1168,5 +1170,108 @@ mod no_tool_call_tests {
                 "{sr} should escalate, not nudge-for-prose"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod harness_tests {
+    use super::*;
+
+    #[test]
+    fn planner_harness_profile_uses_plan_mode_and_mcp_allowed_list() {
+        let profile = planner_harness_profile();
+        assert_eq!(profile.permission_mode.as_deref(), Some("plan"));
+        assert_eq!(
+            profile.system_prompt.as_deref(),
+            Some(PLANNER_SYSTEM_PROMPT_V2)
+        );
+        assert!(profile
+            .append_system_prompt
+            .as_deref()
+            .unwrap_or("")
+            .contains("agent_swarm_finalize_plan"));
+        assert!(profile
+            .tool_policy
+            .allowed
+            .iter()
+            .any(|t| t == "mcp__agent_swarm__finalize_plan"));
+        assert_eq!(profile.no_session_persistence, Some(true));
+    }
+
+    #[tokio::test]
+    async fn planner_permission_allowlist_is_non_interactive() {
+        use crate::harness::{
+            HarnessPermissionDecision, HarnessPermissionHandler, HarnessPermissionRequest,
+        };
+
+        let handler = planner_permission_allowlist();
+        for allowed in [
+            "Read",
+            "Glob",
+            "Grep",
+            "mcp__agent_swarm__propose_task",
+            "agent_swarm_finalize_plan",
+        ] {
+            assert!(handler.allows(allowed), "{allowed} should be allowed");
+        }
+        for denied in ["Write", "Edit", "Bash", "Agent", "mcp__other__tool"] {
+            assert!(!handler.allows(denied), "{denied} should be denied");
+        }
+
+        let request = |tool_name: &str| HarnessPermissionRequest {
+            session_id: None,
+            tool_call_id: "call-1".to_string(),
+            tool_name: tool_name.to_string(),
+            title: String::new(),
+            kind: None,
+            input: serde_json::Value::Null,
+            options: Vec::new(),
+        };
+        let cancel = tokio_util::sync::CancellationToken::new();
+        assert_eq!(
+            handler
+                .decide(request("mcp__agent_swarm__finalize_plan"), &cancel)
+                .await,
+            HarnessPermissionDecision::AllowOnce
+        );
+        assert_eq!(
+            handler.decide(request("Write"), &cancel).await,
+            HarnessPermissionDecision::RejectOnce
+        );
+    }
+
+    #[test]
+    fn display_harness_tool_name_strips_mcp_prefixes() {
+        assert_eq!(
+            display_harness_tool_name("agent_swarm_propose_task"),
+            "propose_task"
+        );
+        assert_eq!(
+            display_harness_tool_name("mcp__agent_swarm__finalize_plan"),
+            "finalize_plan"
+        );
+        assert_eq!(display_harness_tool_name("Read"), "Read");
+    }
+
+    #[tokio::test]
+    async fn planner_mcp_handler_records_finalized_output() {
+        let executor = PlannerToolExecutor::new(
+            std::env::temp_dir(),
+            Arc::new(Mutex::new(PlannerState::new())),
+        );
+        let handler = PlannerMcpHandler {
+            executor,
+            finalized: std::sync::Mutex::new(None),
+        };
+        let tools = CustomToolHandler::tools(&handler);
+        assert!(tools
+            .iter()
+            .all(|t| t.read_only_hint && t.name != "Read"));
+        let res = handler
+            .call_tool("finalize_plan", serde_json::json!({}))
+            .await;
+        // Plan validation fails on an empty plan, but the tool call must be
+        // routed to PlannerToolExecutor rather than treated as unknown.
+        assert!(!res.content.contains("unknown tool"));
     }
 }

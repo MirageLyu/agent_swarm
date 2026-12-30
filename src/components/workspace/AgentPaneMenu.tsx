@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { commands } from "../../ipc";
@@ -19,6 +19,20 @@ export function AgentPaneMenu({ agent }: AgentPaneMenuProps) {
   const [reworkOpen, setReworkOpen] = useState(false);
 
   const isRunning = agent.status === "running";
+
+  // Esc 关闭便签弹层：监听 document 而不是依赖事件冒泡，避免焦点被
+  // Radix 菜单的关闭后焦点归还逻辑移走后 Esc 失效。
+  useEffect(() => {
+    if (!noteOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setNoteOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [noteOpen]);
 
   const handleSendNote = useCallback(async () => {
     if (!noteText.trim()) return;
@@ -112,7 +126,13 @@ export function AgentPaneMenu({ agent }: AgentPaneMenuProps) {
 
       {noteOpen && (
         <div className={styles.noteOverlay} onClick={() => setNoteOpen(false)}>
-          <div className={styles.noteDialog} onClick={(e) => e.stopPropagation()}>
+          <div
+            className={styles.noteDialog}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("paneMenu.noteDialogTitle", { name: agent.name })}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className={styles.noteTitle}>
               {t("paneMenu.noteDialogTitle", { name: agent.name })}
             </div>

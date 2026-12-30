@@ -79,7 +79,7 @@
 - **FR-05.4**: 若 `.worktrees` 目录不存在，系统自动创建
 - **FR-05.5**: `repo_path` 由前端传入，Phase 1 阶段在 MissionsView 的 `Confirm & Start` 弹窗中让用户选择本地仓库路径（使用 Tauri 的 `dialog.open` API 选择目录）
 
-> **注意**：当前代码中 `run_agent` 使用 `request.workspace_path`（前端传入 `/tmp/miragenty-workspace` 硬编码）。FM-02 必须消除此硬编码，改为用户选择的真实仓库路径。
+> **注意**：当前代码中 `run_agent` 使用 `request.workspace_path`（前端传入 `/tmp/agent_swarm-workspace` 硬编码）。FM-02 必须消除此硬编码，改为用户选择的真实仓库路径。
 
 ### 非功能需求
 

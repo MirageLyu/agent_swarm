@@ -7,12 +7,15 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { PlannerProgressOverlay } from "./components/global/PlannerProgressOverlay";
 import { useUiStore } from "./stores/ui-store";
 import type { Theme } from "./stores/ui-store";
+import { useThreadStore } from "./stores/thread-store";
 import { useTheme } from "./hooks/useTheme";
 import { usePlannerEventSync } from "./hooks/usePlannerEventSync";
+import { MissionComposer } from "./components/mission/MissionComposer";
+import { ThreadView } from "./views/ThreadView";
+import { MissionWorkspace } from "./views/MissionWorkspace";
 import { MissionsView } from "./views/MissionsView";
 import { PreflightView } from "./views/PreflightView";
 import { WorkspaceView } from "./views/WorkspaceView";
-import { AgentsView } from "./views/AgentsView";
 import { ReportView } from "./views/ReportView";
 import { ReviewView } from "./views/ReviewView";
 import { InsightsView } from "./views/InsightsView";
@@ -22,14 +25,15 @@ import styles from "./App.module.css";
 function ActiveView() {
   const view = useUiStore((s) => s.activeView);
   switch (view) {
+    case "thread":
+      return <ThreadView />;
     case "missions":
-      return <MissionsView />;
+      // Phase 3: missions 入口统一进阶段式 MissionWorkspace（旧 MissionsView 仅作兜底）。
+      return <MissionWorkspace />;
     case "preflight":
       return <PreflightView />;
     case "workspace":
       return <WorkspaceView />;
-    case "agents":
-      return <AgentsView />;
     case "review":
       return <ReviewView />;
     case "report":
@@ -49,6 +53,20 @@ export default function App() {
   // 全局订阅 planner 事件（必须在 App 根，不能在 view 内）。
   usePlannerEventSync();
 
+  // Phase 2: 桌面壳启动即初始化 Project/Thread store（拉项目列表 + 订阅 thread-* 事件）。
+  useEffect(() => {
+    void useThreadStore.getState().init();
+  }, []);
+
+  // ⌘N / ⌘K 命令面板触发的新建 Thread 请求。
+  const newThreadRequestNonce = useUiStore((s) => s.newThreadRequestNonce);
+  useEffect(() => {
+    if (newThreadRequestNonce === 0) return;
+    void useThreadStore.getState().createThread().then((thread) => {
+      if (thread) useUiStore.getState().setActiveView("thread");
+    });
+  }, [newThreadRequestNonce]);
+
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (!(e.metaKey || e.ctrlKey)) return;
@@ -61,7 +79,7 @@ export default function App() {
         store.setCommandPaletteOpen(!store.commandPaletteOpen);
       } else if (e.key === "n") {
         e.preventDefault();
-        store.setActiveView("missions");
+        store.requestNewThread();
       } else if (e.key === "b") {
         // Send Breadcrumb：开面板并让用户在里面选（面板内是两段式：选命令 → 输文本）。
         e.preventDefault();
@@ -118,6 +136,9 @@ export default function App() {
       </div>
       <ErrorBoundary scope="CommandPalette">
         <CommandPalette />
+      </ErrorBoundary>
+      <ErrorBoundary scope="MissionComposer">
+        <MissionComposer />
       </ErrorBoundary>
       {/* App-level Planner 浮窗：跨 view 持久，签约/规划等长流程任意切换都能看见进度。 */}
       <ErrorBoundary scope="PlannerProgressOverlay">

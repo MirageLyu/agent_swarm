@@ -7,7 +7,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { save } from "@tauri-apps/plugin-dialog";
-import { Button } from "../ui";
+import { Button, HintTooltip } from "../ui";
 import { commands } from "../../ipc/commands";
 import styles from "./DiagnosticsSection.module.css";
 
@@ -25,11 +25,13 @@ export function DiagnosticsSection() {
     try {
       target = await save({
         title: t("exportDiagnostics"),
-        defaultPath: `miragenty-diagnostics-${new Date().toISOString().slice(0, 10)}.txt`,
+        defaultPath: `agent_swarm-diagnostics-${new Date().toISOString().slice(0, 10)}.txt`,
         filters: [{ name: "Text", extensions: ["txt"] }],
       });
     } catch (e) {
-      setError(t("exportDiagnosticsError", { message: e instanceof Error ? e.message : String(e) }));
+      setError(
+        t("exportDiagnosticsError", { message: e instanceof Error ? e.message : String(e) }),
+      );
       return;
     }
     if (!target) {
@@ -50,7 +52,9 @@ export function DiagnosticsSection() {
         }),
       );
     } catch (e) {
-      setError(t("exportDiagnosticsError", { message: e instanceof Error ? e.message : String(e) }));
+      setError(
+        t("exportDiagnosticsError", { message: e instanceof Error ? e.message : String(e) }),
+      );
     } finally {
       setBusy(false);
     }
@@ -75,14 +79,16 @@ export function DiagnosticsSection() {
   };
 
   return (
-    <div className={styles.section}>
-      <h3 className={styles.title}>{t("diagnosticsHeader")}</h3>
-      <p className={styles.intro}>{t("diagnosticsIntro")}</p>
+    <div className={styles.section} data-component="DiagnosticsSection">
+      <div className={styles.titleRow}>
+        <h3 className={styles.title}>{t("diagnosticsHeader")}</h3>
+        <HintTooltip text={t("diagnosticsIntro")} ariaLabel={t("diagnosticsIntro")} />
+      </div>
       <div className={styles.row}>
         <Button variant="secondary" onClick={handleExport} disabled={busy}>
           {busy ? t("exporting") : t("exportDiagnostics")}
         </Button>
-        {/* 一键打开日志目录——用户报"agent 卡住"时让他们把最新 miragenty.log.* 文件
+        {/* 一键打开日志目录——用户报"agent 卡住"时让他们把最新 agent_swarm.log.* 文件
             发回来即可定位。比 Export 包更轻量，适合在线调试场景。 */}
         <Button variant="secondary" onClick={handleOpenLogs}>
           {t("openLogDirectory", { defaultValue: "Open log folder" })}

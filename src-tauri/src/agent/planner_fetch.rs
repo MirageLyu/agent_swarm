@@ -207,7 +207,7 @@ impl PlannerFetchCoordinator {
 pub async fn http_fetch(url: &str) -> Result<String, FetchError> {
     let client = reqwest::Client::builder()
         .timeout(FETCH_HTTP_TIMEOUT)
-        .user_agent(concat!("Miragenty-Planner/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("AgentSwarm-Planner/", env!("CARGO_PKG_VERSION")))
         // 主动禁用 cookies / redirect-to-private:
         .redirect(reqwest::redirect::Policy::limited(3))
         .build()

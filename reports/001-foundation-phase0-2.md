@@ -26,12 +26,12 @@ Phase 0-2 的目标是：在进入功能模块并行开发之前，搭建完整�
 **做了什么**：
 - 安装 pnpm、cargo-tauri CLI
 - 用 `create-tauri-app` 生成 React + TypeScript 模板
-- 定制项目名称（`Miragenty`）和窗口配置（1280x820、最小 900x600）
+- 定制项目名称（`AgentSwarm`）和窗口配置（1280x820、最小 900x600）
 
 **目录结构**：
 
 ```
-Miragenty/
+AgentSwarm/
 ├── src-tauri/           # Rust 后端
 │   └── src/
 │       ├── main.rs      # 入口（5行），调用 lib::run()
@@ -186,7 +186,7 @@ Miragenty/
 - `create_worktree(agent_id)`：从 HEAD 创建分支 `agent/{id}` + 独立工作树 `.worktrees/{id}`
 - `remove_worktree(agent_id)`：清理工作树目录 + 删除分支
 - `get_diff(agent_id)`：获取 worktree 的 patch 格式 diff
-- 注意：当前 Agent command 使用硬编码 `/tmp/miragenty-workspace`，尚未接入 worktree 隔离
+- 注意：当前 Agent command 使用硬编码 `/tmp/agent_swarm-workspace`，尚未接入 worktree 隔离
 
 **前端活动流 UI（`views/WorkspaceView.tsx`，197 行）**：
 - 顶部输入栏：文本输入 + "Run Agent" 按钮
@@ -249,7 +249,7 @@ Miragenty/
 
 | 项目 | 严重度 | 说明 |
 |------|:---:|------|
-| Agent workspace 路径硬编码 | 高 | `run_agent` 使用 `/tmp/miragenty-workspace`，需要改为用户选择的项目目录 |
+| Agent workspace 路径硬编码 | 高 | `run_agent` 使用 `/tmp/agent_swarm-workspace`，需要改为用户选择的项目目录 |
 | Agent 无法取消 | 中 | `stop_agent` 是空实现，需要 `CancellationToken` |
 | Checkpoint 未持久化 | 中 | 当前仅推送事件，未写入 `agent_events` 表 |
 | 未使用的 Cargo 依赖 | 低 | `dirs`、`thiserror`、`chrono`、`tracing-appender` 已声明但未引用 |

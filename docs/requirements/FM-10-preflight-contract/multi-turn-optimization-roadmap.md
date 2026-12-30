@@ -59,7 +59,7 @@ L1 基础层   ── 2. Structured Output（结构化输出 / tool_use）
 
 **核心**: 维护结构化 belief state 记录已确认信息、待确认 slot、未触及领域。每轮更新而非只看消息文本。
 
-**Miragenty BeliefState 设计**:
+**AgentSwarm BeliefState 设计**:
 ```json
 {
   "scope": ["已确认条目..."],

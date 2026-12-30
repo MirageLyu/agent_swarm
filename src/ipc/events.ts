@@ -1,4 +1,5 @@
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { HandoffArtifact, ThreadMessageRow } from "./commands";
 
 /**
  * 包一层 listen：在 Tauri IPC 不可用（例如开发时直接用浏览器访问 vite dev
@@ -432,6 +433,9 @@ export interface ApprovalResolvedPayload {
   /** "user" / "auto_expire" 等；和后端 decided_by 列对齐 */
   decided_by?: string;
   note?: string | null;
+  /** Phase 4: 后端附带，方便面板同步 escalation 结果 */
+  kind?: string;
+  mission_id?: string;
 }
 
 export function onApprovalResolved(
@@ -439,6 +443,32 @@ export function onApprovalResolved(
 ): Promise<UnlistenFn> {
   return listen<ApprovalResolvedPayload>("approval-resolved", (event) => {
     callback(event.payload);
+  });
+}
+
+/** Phase 4: escalation 统一确认/拒绝后的结果事件（与 approval-resolved 互补）。 */
+export interface FollowupResolvedPayload {
+  missionId: string;
+  status: "approved" | "rejected" | string;
+  childMissionId: string | null;
+  repoPath: string | null;
+}
+
+export function onFollowupResolved(
+  callback: (payload: FollowupResolvedPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<{
+    mission_id: string;
+    status: string;
+    child_mission_id?: string | null;
+    repo_path?: string | null;
+  }>("followup-resolved", (event) => {
+    callback({
+      missionId: event.payload.mission_id,
+      status: event.payload.status,
+      childMissionId: event.payload.child_mission_id ?? null,
+      repoPath: event.payload.repo_path ?? null,
+    });
   });
 }
 
@@ -518,6 +548,69 @@ export function onTaskSuperseded(
   callback: (payload: TaskStatusChangedPayload) => void,
 ): Promise<UnlistenFn> {
   return listen<TaskStatusChangedPayload>("task-superseded", (event) => {
+    callback(event.payload);
+  });
+}
+
+// ---------- CodeAgentCLI Desktop Phase 1: Thread 事件 ----------
+
+export interface ThreadStreamPayload {
+  thread_id: string;
+  message_id: string;
+  /** `text_delta` | `reasoning_delta` | `tool_use` | `tool_result` | `status` | `error` | `done` */
+  kind: string;
+  content: string;
+}
+
+export function onThreadStream(
+  callback: (payload: ThreadStreamPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<ThreadStreamPayload>("thread-stream", (event) => {
+    callback(event.payload);
+  });
+}
+
+export interface ThreadMessageCreatedPayload {
+  thread_id: string;
+  message: ThreadMessageRow;
+}
+
+export function onThreadMessageCreated(
+  callback: (payload: ThreadMessageCreatedPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<ThreadMessageCreatedPayload>("thread-message-created", (event) => {
+    callback(event.payload);
+  });
+}
+
+export interface ThreadStatusChangedPayload {
+  thread_id: string;
+  status: string;
+  session_id: string | null;
+  active_mission_id: string | null;
+}
+
+export function onThreadStatusChanged(
+  callback: (payload: ThreadStatusChangedPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<ThreadStatusChangedPayload>("thread-status-changed", (event) => {
+    callback(event.payload);
+  });
+}
+
+export interface ThreadHandoffReadyPayload {
+  thread_id: string;
+  project_id: string;
+  mission_id: string;
+  handoff_id: string;
+  artifact: HandoffArtifact;
+  message: ThreadMessageRow;
+}
+
+export function onThreadHandoffReady(
+  callback: (payload: ThreadHandoffReadyPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<ThreadHandoffReadyPayload>("thread-handoff-ready", (event) => {
     callback(event.payload);
   });
 }

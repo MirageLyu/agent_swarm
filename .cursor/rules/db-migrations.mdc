@@ -73,4 +73,4 @@ ALTER TABLE missions_new RENAME TO missions;
 
 ## 改 query 时
 
-`queries.rs` 里读写新字段前**先确认 migration 已落地**。本地开发可以删 `~/Library/Application Support/com.miragenty.app/miragenty.db` 让 migration 重跑。
+`queries.rs` 里读写新字段前**先确认 migration 已落地**。本地开发可以删 `~/Library/Application Support/com.agentswarm.app/agent_swarm.db` 让 migration 重跑。

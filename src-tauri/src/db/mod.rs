@@ -1,6 +1,7 @@
 mod migrations;
 mod pool;
 pub mod queries;
+pub mod threads;
 
 pub use pool::Database;
 

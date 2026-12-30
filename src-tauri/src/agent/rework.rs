@@ -332,6 +332,9 @@ pub fn expand_rework_wave(conn: &Connection, defect: &DefectReport) -> Result<Re
 
     // ---- 3. 边重接 ----
     remap_dependency_edges(&tx, mission_id, &id_map)?;
+    // 级联克隆改写边后可能出现新的跨层捷径边（例如未克隆的活跃下游
+    // X 同时连接了被克隆的 Y 和 Y 克隆的上游），再做一次传递约简。
+    crate::dag::normalize_mission_dependencies(&tx, mission_id)?;
 
     // ---- 4. 克隆内部字段里的 task id 引用（consumes_artifacts / merge_parents）----
     remap_task_id_references(&tx, mission_id, &id_map)?;

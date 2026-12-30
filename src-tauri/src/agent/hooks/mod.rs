@@ -19,7 +19,7 @@
 //!    engine.rs 还没接线，registry 永远空。
 //! 2. **Phase B（后续 PR）**：engine.rs 7 处 phase 调用点接线 + 现有 Guardrail
 //!    包装成内置 hook（行为对等迁移）。
-//! 3. **Phase C（更晚）**：Command hook + workspace `.miragenty/hooks.json`
+//! 3. **Phase C（更晚）**：Command hook + workspace `.agent_swarm/hooks.json`
 //!    加载 + Settings UI 权限 toggle。
 //!
 //! 拆三个 Phase 的原因：每个 Phase 都是可独立 review / rollback 的增量。
@@ -87,7 +87,7 @@ pub enum HookPhase {
 impl HookPhase {
     /// 给日志 / event meta 用的稳定标识。
     ///
-    /// **改名警告**：这些字符串会进 hook 配置文件（`.miragenty/hooks.json`），
+    /// **改名警告**：这些字符串会进 hook 配置文件（`.agent_swarm/hooks.json`），
     /// 改了等于破坏用户已有配置。新名只能加，不能改。
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -660,7 +660,7 @@ mod tests {
     // E2E-style: compound multi-hook scenarios
     // ============================================================================
     //
-    // 这些测试模拟现实场景：用户在 `.miragenty/hooks.json` 注册多个 hook（例如
+    // 这些测试模拟现实场景：用户在 `.agent_swarm/hooks.json` 注册多个 hook（例如
     // "tsc → eslint → npm test"），它们的组合行为必须可预测。
 
     /// 场景：3 个 hook 在同 phase，前两个 Inject、第三个 Prevent → 第三个的 Prevent
@@ -745,7 +745,7 @@ mod tests {
         }
     }
 
-    /// 场景：HookPhase JSON serde 稳定——配置文件 `.miragenty/hooks.json` 里 phase 用
+    /// 场景：HookPhase JSON serde 稳定——配置文件 `.agent_swarm/hooks.json` 里 phase 用
     /// 字符串（"Stop"、"PostToolUse" 等），Phase C CommandHook 加载时按 from_str 解析。
     /// 改名 = 用户配置失效。
     #[test]

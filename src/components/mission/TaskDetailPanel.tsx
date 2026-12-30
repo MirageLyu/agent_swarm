@@ -37,7 +37,7 @@ export function TaskDetailPanel({
 
   if (collapsed) {
     return (
-      <div className={`${styles.panel} ${styles.panelCollapsed}`}>
+      <div className={`${styles.panel} ${styles.panelCollapsed}`} data-component="TaskDetailPanel">
         <button
           className={styles.handle}
           type="button"
@@ -66,7 +66,7 @@ export function TaskDetailPanel({
 
   if (!task) {
     return (
-      <div className={styles.panel}>
+      <div className={styles.panel} data-component="TaskDetailPanel">
         <div className={styles.panelHeader}>
           <span className={styles.panelTitle}>{t("taskDetail.title")}</span>
           {collapseBtn}
@@ -94,7 +94,7 @@ export function TaskDetailPanel({
     .filter(Boolean) as TaskInfo[];
 
   return (
-    <div className={styles.panel}>
+    <div className={styles.panel} data-component="TaskDetailPanel">
       <div className={styles.panelHeader}>
         <span className={styles.panelTitle}>{t("taskDetail.title")}</span>
         <button className={styles.closeBtn} onClick={onClose} type="button" title={tc("close")}>

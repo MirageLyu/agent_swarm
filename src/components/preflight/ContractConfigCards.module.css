@@ -1,14 +1,17 @@
 .container {
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
 }
 
 .card {
-  flex: 1;
+  box-sizing: border-box;
+  flex: 1 1 96px;
+  min-width: 96px;
   background: var(--color-bg-elevated);
   border: 0.5px solid var(--color-border);
   border-radius: 8px;
-  padding: 10px 12px;
+  padding: 8px 10px;
   box-shadow: var(--shadow-sm);
 }
 
@@ -28,6 +31,7 @@
   display: flex;
   align-items: baseline;
   gap: 2px;
+  min-width: 0;
 }
 
 .unit {
@@ -37,6 +41,7 @@
 }
 
 .input {
+  min-width: 0;
   width: 60px;
   border: none;
   outline: none;

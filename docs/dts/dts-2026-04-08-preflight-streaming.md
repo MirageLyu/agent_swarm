@@ -11,7 +11,7 @@
 
 **现状**: `openai_compat.rs` 的 `stream_chat()` 在遍历 `resp.bytes_stream()` 时，如果网络不稳定或代理中断，`chunk?` 直接返回 `reqwest::Error("error decoding response body")`，错误一路传播到 `preflight_chat()` → `commands::preflight` 的 `tokio::spawn` 内。此时：
 
-1. 后端日志输出 `ERROR miragenty_lib::commands::preflight: Preflight chat failed: LLM call failed: error decoding response body`
+1. 后端日志输出 `ERROR agent_swarm_lib::commands::preflight: Preflight chat failed: LLM call failed: error decoding response body`
 2. 通过 `emit_preflight_event_pub` 发射 `kind="error"` 事件给前端
 3. 前端 `setError(content)` 将错误消息设入状态
 4. **但没有任何重试机制**：LLM 调用已返回部分 token 后中断时，用户被迫手动重新发送消息

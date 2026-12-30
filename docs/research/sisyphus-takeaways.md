@@ -2,14 +2,14 @@
 
 > 日期: 2026-04-10
 > 来源: oh-my-claude-sisyphus (oh-my-claudecode) 多 Agent 编排框架
-> 对照: Miragenty FM-02 / FM-03 现有实现
+> 对照: AgentSwarm FM-02 / FM-03 现有实现
 
 ---
 
 ## 背景
 
 Sisyphus 是 oh-my-opencode 生态中的多 Agent 编排器，采用"资深工程师式"动态委派模式，
-与 Miragenty 的"静态 DAG + 调度器"模式互补。以下两个设计点与现有架构兼容度高，
+与 AgentSwarm 的"静态 DAG + 调度器"模式互补。以下两个设计点与现有架构兼容度高，
 实施成本低，值得引入。
 
 ---
@@ -129,7 +129,7 @@ Scheduler dispatch_task:
 
 ## TODO 3: DAG 边语义升级 — 从时序约束到上下文传递
 
-**来源**: 对 Miragenty DAG vs LangGraph / Airflow 数据流模型的根本性对比。
+**来源**: 对 AgentSwarm DAG vs LangGraph / Airflow 数据流模型的根本性对比。
 
 ### 现状
 

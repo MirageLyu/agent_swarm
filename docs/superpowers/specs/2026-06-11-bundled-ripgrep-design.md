@@ -4,7 +4,7 @@ Date: 2026-06-11
 
 ## Goal
 
-Miragenty's `grep` / `search_files` tools should use real ripgrep semantics without requiring users to install `rg` globally. The app should ship a pinned `rg` binary for release builds, while keeping the implementation ready to add Linux and Windows packages later.
+AgentSwarm's `grep` / `search_files` tools should use real ripgrep semantics without requiring users to install `rg` globally. The app should ship a pinned `rg` binary for release builds, while keeping the implementation ready to add Linux and Windows packages later.
 
 ## Decision
 

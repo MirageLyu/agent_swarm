@@ -38,7 +38,12 @@ function usePrefersDark(): boolean {
   return dark;
 }
 
-export function ReviewView() {
+interface ReviewViewProps {
+  /** Phase 3: MissionWorkspace Review stage 绑定的 mission（单一上下文）。 */
+  missionId?: string;
+}
+
+export function ReviewView({ missionId }: ReviewViewProps = {}) {
   const { t } = useTranslation("review");
   const prefersDark = usePrefersDark();
 
@@ -52,7 +57,6 @@ export function ReviewView() {
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
-  // FR-08.4: Merge All 在 Phase 1 只给 toast 提示，真正的批量合并留到 Phase 2。
   const [toast, setToast] = useState<string | null>(null);
 
   // FM-11: Evaluator state
@@ -72,19 +76,31 @@ export function ReviewView() {
   const selectedAgentIdRef = useRef(selectedAgentId);
   selectedAgentIdRef.current = selectedAgentId;
 
+  // loadDiff 只依赖稳定回调；用 ref 读取最新 status，避免 evalBadges 每次变动
+  // 都重建 loadDiff → 重跑 diff 拉取并顺手 setError(null) 吞掉评估触发错误。
+  const evalBadgesRef = useRef(evalBadges);
+  evalBadgesRef.current = evalBadges;
+
   const docTheme = document.documentElement.getAttribute("data-theme");
   const editorTheme: "light" | "dark" =
     docTheme === "dark" ? "dark" : docTheme === "light" ? "light" : prefersDark ? "dark" : "light";
 
   useEffect(() => {
     commands.listMissions().then((list) => {
-      const reviewable = list.filter((m) => m.status === "running" || m.status === "completed");
+      // Phase 3: failed mission 也必须可进入 Review（会审失败现场 / 发起 rework）。
+      const reviewable = list.filter(
+        (m) =>
+          (m.status === "running" || m.status === "completed" || m.status === "failed") &&
+          (!missionId || m.id === missionId),
+      );
       setMissions(reviewable);
-      if (reviewable.length > 0 && !selectedMissionId) {
+      if (missionId) {
+        setSelectedMissionId(missionId);
+      } else if (reviewable.length > 0 && !selectedMissionId) {
         setSelectedMissionId(reviewable[0].id);
       }
     });
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [missionId, selectedMissionId]);
 
   // Load agents + batch-fetch their eval badges
   useEffect(() => {
@@ -227,10 +243,10 @@ export function ReviewView() {
 
     // Check if badge shows evaluating for this agent
     setEvaluatingCurrent((prev) => {
-      const badge = evalBadges[agentId];
+      const badge = evalBadgesRef.current[agentId];
       return badge?.evaluating ?? prev;
     });
-  }, [loadEvaluation, evalBadges]);
+  }, [loadEvaluation]);
 
   useEffect(() => {
     if (selectedAgentId) {
@@ -290,10 +306,6 @@ export function ReviewView() {
       }
     }
   }, [selectedMissionId, agents, reviewStatuses]);
-
-  const handleMergeAll = useCallback(() => {
-    setToast(t("filter.mergeAllNotice"));
-  }, [t]);
 
   const handleDismissToast = useCallback(() => setToast(null), []);
 
@@ -378,7 +390,7 @@ export function ReviewView() {
 
   if (missions.length === 0) {
     return (
-      <div className={styles.container}>
+      <div className={styles.container} data-component="ReviewView">
         <div className={styles.header}>
           <span className={styles.headerTitle}>{t("header.title")}</span>
         </div>
@@ -399,7 +411,7 @@ export function ReviewView() {
   }
 
   return (
-    <div className={styles.container}>
+    <div className={styles.container} data-component="ReviewView">
       <div className={styles.header}>
         <span className={styles.headerTitle}>{t("header.title")}</span>
         <select
@@ -431,7 +443,6 @@ export function ReviewView() {
         reviewStatuses={reviewStatuses}
         totalFiles={diffFiles.length}
         onApproveAll={handleApproveAll}
-        onMergeAll={handleMergeAll}
       />
 
       <div className={styles.body}>

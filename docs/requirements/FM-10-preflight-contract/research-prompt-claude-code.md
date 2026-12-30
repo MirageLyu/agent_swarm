@@ -1,4 +1,4 @@
-# 调研 Prompt: Claude Code 架构分析 → Miragenty Pre-flight 优化
+# 调研 Prompt: Claude Code 架构分析 → AgentSwarm Pre-flight 优化
 
 > 用途: 提供给调研 subagent 使用
 > 创建日期: 2026-04-08
@@ -7,11 +7,11 @@
 
 ## 你的角色
 
-你是一名 AI Agent 架构研究员。你的任务是深入分析 Claude Code（Anthropic 官方 CLI Agent）的多轮对话架构，提取可用于优化 Miragenty Pre-flight 模式的关键设计模式和技术方案。
+你是一名 AI Agent 架构研究员。你的任务是深入分析 Claude Code（Anthropic 官方 CLI Agent）的多轮对话架构，提取可用于优化 AgentSwarm Pre-flight 模式的关键设计模式和技术方案。
 
-## 背景：Miragenty Pre-flight 模式
+## 背景：AgentSwarm Pre-flight 模式
 
-Miragenty 是一个 AI Agent Swarm 指挥客户端（Tauri 2.0 + React 19）。其中 **Pre-flight 模式** 是一个多轮对话式需求澄清功能：
+AgentSwarm 是一个 AI Agent Swarm 指挥客户端（Tauri 2.0 + React 19）。其中 **Pre-flight 模式** 是一个多轮对话式需求澄清功能：
 
 - 用户输入高层需求（如"实现用户认证系统"）
 - Planner Agent 通过多轮对话逐步澄清需求（技术选型、边界排除、风险假设等）
@@ -28,7 +28,7 @@ Miragenty 是一个 AI Agent Swarm 指挥客户端（Tauri 2.0 + React 19）。�
 
 ## 调研目标
 
-针对以下 7 个维度，分析 Claude Code 的实现方式，并输出 Miragenty 可直接采用的设计方案。
+针对以下 7 个维度，分析 Claude Code 的实现方式，并输出 AgentSwarm 可直接采用的设计方案。
 
 ---
 
@@ -146,11 +146,11 @@ Miragenty 是一个 AI Agent Swarm 指挥客户端（Tauri 2.0 + React 19）。�
 提取 5-8 个可直接复用的设计模式，每个模式包含：
 - 模式名称
 - 在 Claude Code 中的实现
-- 对 Miragenty Pre-flight 的适用性评估（高/中/低）
+- 对 AgentSwarm Pre-flight 的适用性评估（高/中/低）
 - 推荐的实现方案（含伪代码或架构图）
 
 ### 3. Pre-flight 优化方案
-基于调研结果，为 Miragenty Pre-flight 模式设计一套完整的优化方案：
+基于调研结果，为 AgentSwarm Pre-flight 模式设计一套完整的优化方案：
 - 改造后的 system prompt 模板（动态部分用 `{{placeholder}}` 标注）
 - Tool schema 定义（JSON）
 - Compaction 策略

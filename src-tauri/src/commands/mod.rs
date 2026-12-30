@@ -13,6 +13,7 @@ mod review;
 mod rework;
 mod skills;
 mod system;
+mod thread;
 
 pub use agent::*;
 pub use approval::*;
@@ -29,3 +30,4 @@ pub use review::*;
 pub use rework::*;
 pub use skills::*;
 pub use system::*;
+pub use thread::*;

@@ -1470,6 +1470,200 @@ const MIGRATIONS: &[(&str, &str)] = &[
         PRAGMA foreign_keys=ON;
         "#,
     ),
+    // 历史库里 planner 经常同时声明直接前驱和其祖先（A→B→C 又直连 A→C），
+    // 产生跨层长边把 DAG 糊乱。这里按传递约简清理存量 producer 边：若同一
+    // task 的另一个直接 producer 前驱已经能沿 producer 边到达该 depends_on，
+    // 则删除这条冗余直连。reference 边是 provenance 注解，原样保留。
+    (
+        "047_prune_transitive_task_dependencies",
+        r#"
+        DELETE FROM task_dependencies
+        WHERE kind = 'producer'
+          AND EXISTS (
+            SELECT 1
+            FROM task_dependencies AS direct
+            WHERE direct.task_id = task_dependencies.task_id
+              AND direct.kind = 'producer'
+              AND direct.depends_on <> task_dependencies.depends_on
+              AND EXISTS (
+                WITH RECURSIVE ancestors(id) AS (
+                  SELECT direct.depends_on
+                  UNION
+                  SELECT td.depends_on
+                  FROM task_dependencies td
+                  JOIN ancestors a ON td.task_id = a.id
+                  WHERE td.kind = 'producer'
+                )
+                SELECT 1 FROM ancestors WHERE id = task_dependencies.depends_on
+              )
+          );
+        "#,
+    ),
+    // CodeAgentCLI Desktop 底座：Project → Thread → Mission 的对象模型。
+    //
+    // - `projects`        : 一个仓库工作区（missions.repo_path 去重归一）
+    // - `threads`         : 常驻 ACP session 主线；`kind='mission'` 为 Mission 专属线程
+    // - `thread_messages` : Thread 对话/事件（含迁移进来的 mission_chats 与 handoff）
+    // - `thread_handoffs` : Mission 终态回交 Thread 的结构化产物
+    //
+    // 迁移策略（幂等）：已有 mission 按 repo_path 归并 Project；每个 mission 生成一条
+    // `kind='mission'` Thread 并回填 `origin_thread_id`；`mission_chats` 按原 created_at
+    // 顺序迁入 `thread_messages`，原 tool_calls/artifact_refs 等信息写入 metadata。
+    (
+        "048_thread_layer",
+        r#"
+        CREATE TABLE IF NOT EXISTS projects (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            repo_path TEXT NOT NULL UNIQUE,
+            main_branch TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS threads (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'user'
+                CHECK (kind IN ('user', 'mission')),
+            mission_id TEXT REFERENCES missions(id) ON DELETE SET NULL,
+            acp_session_id TEXT,
+            profile TEXT,
+            model TEXT,
+            permission_policy TEXT,
+            status TEXT NOT NULL DEFAULT 'idle'
+                CHECK (status IN ('idle', 'running', 'awaiting_approval', 'mission_active', 'error')),
+            active_mission_id TEXT REFERENCES missions(id) ON DELETE SET NULL,
+            last_activity_at TEXT,
+            archived INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_threads_project ON threads(project_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_threads_mission ON threads(mission_id);
+
+        CREATE TABLE IF NOT EXISTS thread_messages (
+            id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+            role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system')),
+            kind TEXT NOT NULL DEFAULT 'text'
+                CHECK (kind IN ('text', 'reasoning', 'tool_use', 'tool_result', 'checkpoint',
+                                'approval', 'handoff', 'mission_event', 'error')),
+            content TEXT NOT NULL DEFAULT '',
+            metadata TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_thread_messages_thread
+            ON thread_messages(thread_id, created_at, id);
+
+        CREATE TABLE IF NOT EXISTS thread_handoffs (
+            id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+            mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+            schema_version INTEGER NOT NULL DEFAULT 1,
+            artifact_json TEXT NOT NULL,
+            injected_message_id TEXT REFERENCES thread_messages(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_thread_handoffs_thread
+            ON thread_handoffs(thread_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_thread_handoffs_mission
+            ON thread_handoffs(mission_id);
+
+        ALTER TABLE missions ADD COLUMN project_id TEXT REFERENCES projects(id);
+        ALTER TABLE missions ADD COLUMN origin_thread_id TEXT REFERENCES threads(id);
+        CREATE INDEX IF NOT EXISTS idx_missions_project ON missions(project_id);
+        CREATE INDEX IF NOT EXISTS idx_missions_origin_thread ON missions(origin_thread_id);
+
+        -- 1) 已有 repo_path 去重生成 Project
+        INSERT INTO projects (id, name, repo_path, main_branch)
+        SELECT lower(hex(randomblob(16))),
+               COALESCE(NULLIF(TRIM(MAX(m.title)), ''), 'Untitled Project'),
+               m.repo_path,
+               MAX(m.main_branch)
+        FROM missions m
+        WHERE m.repo_path IS NOT NULL
+          AND TRIM(m.repo_path) <> ''
+          AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.repo_path = m.repo_path)
+        GROUP BY m.repo_path;
+
+        -- 2) repo_path 为空的历史 mission 归入 legacy Project
+        INSERT INTO projects (id, name, repo_path)
+        SELECT 'legacy', 'Legacy', ''
+        WHERE NOT EXISTS (SELECT 1 FROM projects WHERE id = 'legacy')
+          AND EXISTS (
+            SELECT 1 FROM missions
+            WHERE repo_path IS NULL OR TRIM(repo_path) = ''
+          );
+
+        -- 3) missions.project_id 回填
+        UPDATE missions
+        SET project_id = (
+            SELECT p.id FROM projects p
+            WHERE (missions.repo_path IS NOT NULL
+                   AND TRIM(missions.repo_path) <> ''
+                   AND p.repo_path = missions.repo_path)
+               OR ((missions.repo_path IS NULL OR TRIM(missions.repo_path) = '')
+                   AND p.id = 'legacy')
+            LIMIT 1
+        )
+        WHERE project_id IS NULL;
+
+        -- 4) 每个已有 mission 生成 Mission Thread
+        INSERT INTO threads (
+            id, project_id, title, kind, mission_id, active_mission_id,
+            status, last_activity_at, created_at, updated_at
+        )
+        SELECT lower(hex(randomblob(16))),
+               m.project_id,
+               COALESCE(NULLIF(TRIM(m.title), ''), 'Untitled Mission'),
+               'mission',
+               m.id,
+               CASE WHEN m.status IN ('draft', 'preflight', 'planned', 'running')
+                    THEN m.id ELSE NULL END,
+               CASE WHEN m.status IN ('draft', 'preflight', 'planned', 'running')
+                    THEN 'mission_active' ELSE 'idle' END,
+               m.updated_at,
+               m.created_at,
+               m.updated_at
+        FROM missions m
+        WHERE m.project_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM threads t WHERE t.kind = 'mission' AND t.mission_id = m.id
+          );
+
+        -- 5) missions.origin_thread_id 回填
+        UPDATE missions
+        SET origin_thread_id = (
+            SELECT t.id FROM threads t
+            WHERE t.kind = 'mission' AND t.mission_id = missions.id
+            ORDER BY t.created_at ASC
+            LIMIT 1
+        )
+        WHERE origin_thread_id IS NULL;
+
+        -- 6) mission_chats → thread_messages
+        INSERT INTO thread_messages (id, thread_id, role, kind, content, metadata, created_at)
+        SELECT mc.id,
+               m.origin_thread_id,
+               mc.role,
+               'text',
+               mc.content,
+               json_object(
+                   'migrated_from', 'mission_chats',
+                   'mission_id', mc.mission_id,
+                   'tool_calls', mc.tool_calls,
+                   'artifact_refs', mc.artifact_refs,
+                   'proposed_followup_mission_id', mc.proposed_followup_mission_id
+               ),
+               mc.created_at
+        FROM mission_chats mc
+        JOIN missions m ON m.id = mc.mission_id
+        WHERE m.origin_thread_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM thread_messages tm WHERE tm.id = mc.id);
+        "#,
+    ),
 ];
 
 pub fn run(conn: &Connection) -> Result<()> {
@@ -2908,5 +3102,259 @@ mod rework_plane_migration_tests {
             frontier_after, frontier_before,
             "AC-8: the rework-aware frontier must be row-for-row identical on legacy data"
         );
+    }
+}
+
+#[cfg(test)]
+mod migration_047_tests {
+    use rusqlite::Connection;
+
+    #[test]
+    fn prunes_transitive_producer_edges_and_keeps_reference_edges() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE task_dependencies (
+                task_id TEXT NOT NULL,
+                depends_on TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'producer',
+                PRIMARY KEY (task_id, depends_on)
+            );",
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO task_dependencies (task_id, depends_on) VALUES
+                ('A', 'B'), ('B', 'C'), ('C', 'D'),
+                ('A', 'C'), ('A', 'D'), ('B', 'D');
+             INSERT INTO task_dependencies (task_id, depends_on, kind) VALUES
+                ('C', 'A', 'reference');",
+        )
+        .unwrap();
+
+        let (_, sql) = super::MIGRATIONS
+            .iter()
+            .find(|(name, _)| *name == "047_prune_transitive_task_dependencies")
+            .expect("migration 047 must be registered");
+        conn.execute_batch(sql).unwrap();
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT task_id, depends_on, kind FROM task_dependencies
+                 ORDER BY task_id, depends_on",
+            )
+            .unwrap();
+        let rows: Vec<(String, String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("A".into(), "B".into(), "producer".into()),
+                ("B".into(), "C".into(), "producer".into()),
+                ("C".into(), "A".into(), "reference".into()),
+                ("C".into(), "D".into(), "producer".into()),
+            ]
+        );
+
+        // Idempotent: running again removes nothing further.
+        conn.execute_batch(sql).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM task_dependencies", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 4);
+    }
+}
+
+#[cfg(test)]
+mod migration_048_tests {
+    use rusqlite::Connection;
+
+    fn setup_pre_048() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE IF NOT EXISTS schema_migrations (
+                 name TEXT PRIMARY KEY,
+                 applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+             );",
+        )
+        .unwrap();
+        for (name, sql) in super::MIGRATIONS {
+            if *name == "048_thread_layer" {
+                break;
+            }
+            conn.execute_batch(sql).unwrap();
+            conn.execute("INSERT INTO schema_migrations (name) VALUES (?)", [*name])
+                .unwrap();
+        }
+        conn
+    }
+
+    fn sql_048() -> &'static str {
+        super::MIGRATIONS
+            .iter()
+            .find(|(name, _)| *name == "048_thread_layer")
+            .map(|(_, sql)| *sql)
+            .expect("migration 048 must be registered")
+    }
+
+    #[test]
+    fn fresh_db_has_thread_tables_and_mission_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        super::run(&conn).unwrap();
+
+        for table in ["projects", "threads", "thread_messages", "thread_handoffs"] {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(exists, 1, "缺少表 {table}");
+        }
+
+        let mut stmt = conn.prepare("PRAGMA table_info(missions)").unwrap();
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert!(cols.contains(&"project_id".to_string()));
+        assert!(cols.contains(&"origin_thread_id".to_string()));
+
+        // run() 幂等：再跑一遍不报错
+        super::run(&conn).unwrap();
+        let applied: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE name='048_thread_layer'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(applied, 1);
+    }
+
+    #[test]
+    fn backfills_projects_mission_threads_and_chats() {
+        let conn = setup_pre_048();
+        conn.execute_batch(
+            "INSERT INTO missions (id, title, status, repo_path, main_branch) VALUES
+                ('m1', 'Mission One', 'completed', '/tmp/repo-a', 'main'),
+                ('m2', 'Mission Two', 'running', '/tmp/repo-a', 'main'),
+                ('m3', 'Legacy Mission', 'completed', NULL, NULL);
+             INSERT INTO mission_chats (id, mission_id, role, content, created_at) VALUES
+                ('c1', 'm1', 'user', 'hello', '2026-01-01 00:00:01'),
+                ('c2', 'm1', 'assistant', 'world', '2026-01-01 00:00:02'),
+                ('c3', 'm3', 'system', 'legacy note', '2026-01-01 00:00:03');",
+        )
+        .unwrap();
+
+        conn.execute_batch(sql_048()).unwrap();
+
+        // 去重后的 repo 生成 1 个 Project，再加 1 个 legacy Project
+        let project_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM projects", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(project_count, 2);
+        let repo_project: String = conn
+            .query_row(
+                "SELECT id FROM projects WHERE repo_path = '/tmp/repo-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+
+        // 每个 mission 一条 mission thread，project_id 与 origin_thread_id 正确
+        let thread_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM threads WHERE kind = 'mission'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(thread_count, 3);
+
+        let (m1_project, m1_origin, m1_kind): (String, Option<String>, String) = conn
+            .query_row(
+                "SELECT m.project_id, m.origin_thread_id, t.kind
+                 FROM missions m JOIN threads t ON t.id = m.origin_thread_id
+                 WHERE m.id = 'm1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(m1_project, repo_project);
+        assert!(m1_origin.is_some());
+        assert_eq!(m1_kind, "mission");
+
+        let (legacy_project, legacy_thread_mission): (String, String) = conn
+            .query_row(
+                "SELECT m.project_id, t.mission_id
+                 FROM missions m JOIN threads t ON t.id = m.origin_thread_id
+                 WHERE m.id = 'm3'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(legacy_project, "legacy");
+        assert_eq!(legacy_thread_mission, "m3");
+
+        // mission_chats 按 created_at 迁入对应线程
+        let rows: Vec<(String, String, String)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT tm.id, tm.role, tm.content
+                     FROM thread_messages tm
+                     JOIN missions m ON m.origin_thread_id = tm.thread_id
+                     WHERE m.id = 'm1'
+                     ORDER BY tm.created_at ASC",
+                )
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        assert_eq!(
+            rows,
+            vec![
+                ("c1".into(), "user".into(), "hello".into()),
+                ("c2".into(), "assistant".into(), "world".into()),
+            ]
+        );
+
+        let metadata: String = conn
+            .query_row(
+                "SELECT metadata FROM thread_messages WHERE id = 'c1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let meta: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+        assert_eq!(meta["migrated_from"], "mission_chats");
+        assert_eq!(meta["mission_id"], "m1");
+
+        // 历史 completed mission 的 thread 为 idle，running 的为 mission_active
+        let m2_status: String = conn
+            .query_row(
+                "SELECT t.status FROM missions m JOIN threads t ON t.id = m.origin_thread_id
+                 WHERE m.id = 'm2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(m2_status, "mission_active");
+        let m1_status: String = conn
+            .query_row(
+                "SELECT t.status FROM missions m JOIN threads t ON t.id = m.origin_thread_id
+                 WHERE m.id = 'm1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(m1_status, "idle");
     }
 }

@@ -2,7 +2,7 @@
 
 > 适用范围：FM-15 v2.2 全量验收 — 覆盖 **Phase 1**（数据模型 + Planner Agent Loop + Pre-flight 整合） / **Phase 2**（增量 worktree + 三层合并） / **Phase 3**（Guardrail / Codebase Intelligence / LLM 解冲突 / LlmJudge） / **Phase 4**（mission-delivered 交付面板 + Chat Agent + propose_followup_mission）以及 **Follow-up**（多层超时看门狗 + 一键重启 + 失败可视化 + shell 实时流）。
 >
-> 阅读对象：**没有项目背景的测试人员**。本文不假设你了解 Tauri、Rust、React 或 Miragenty 历史架构；按章节顺序操作即可。
+> 阅读对象：**没有项目背景的测试人员**。本文不假设你了解 Tauri、Rust、React 或 AgentSwarm 历史架构；按章节顺序操作即可。
 >
 > 完成时长：建议预留 **3.5–5 小时**（含一次性环境配置）。
 >
@@ -60,20 +60,20 @@
 
 ```bash
 # 1) 拉代码（已克隆可跳过）
-git clone <repo> Miragenty && cd Miragenty
+git clone <repo> AgentSwarm && cd AgentSwarm
 
 # 2) 安装前端依赖
 pnpm install
 
-# 3) 启动 Miragenty（首次会编译 Rust，耐心等 1–3 分钟）
-RUST_LOG=miragenty=debug pnpm tauri dev
+# 3) 启动 AgentSwarm（首次会编译 Rust，耐心等 1–3 分钟）
+RUST_LOG=agent_swarm=debug pnpm tauri dev
 ```
 
-启动后会弹出一个名为 **Miragenty** 的桌面窗口。**保留这个终端窗口**，验收过程中要看 Rust 日志。
+启动后会弹出一个名为 **AgentSwarm** 的桌面窗口。**保留这个终端窗口**，验收过程中要看 Rust 日志。
 
 ### 1.4 配置 LLM Key
 
-1. 在 Miragenty 左侧导航点击 **Settings**（齿轮图标）。
+1. 在 AgentSwarm 左侧导航点击 **Settings**（齿轮图标）。
 2. 在 `Provider` 选择 `openai_compat`（默认即此值）。
 3. `Base URL` 填 `https://dashscope.aliyuncs.com/compatible-mode/v1`（默认即此值）。
 4. `Default model` 填 `qwen3.5-plus`（默认即此值）。
@@ -88,8 +88,8 @@ RUST_LOG=miragenty=debug pnpm tauri dev
 
 ```bash
 # A) "已有仓库"测试目标 — Phase 1 路径 B / Phase 3 M-15 用得上
-mkdir -p ~/miragenty-fm15-test/existing-repo
-cd ~/miragenty-fm15-test/existing-repo
+mkdir -p ~/agent_swarm-fm15-test/existing-repo
+cd ~/agent_swarm-fm15-test/existing-repo
 git init -q
 mkdir -p src/auth src/legacy
 echo 'export function login() { return "TODO"; }' > src/auth/login.ts
@@ -98,30 +98,30 @@ echo '# Existing project' > README.md
 git add . && git commit -q -m "init"
 
 # B) 一个真实的小型 Rust 项目 — Phase 3 M-15 / M-19 用
-mkdir -p ~/miragenty-fm15-test/rust-mini
-cd ~/miragenty-fm15-test/rust-mini
+mkdir -p ~/agent_swarm-fm15-test/rust-mini
+cd ~/agent_swarm-fm15-test/rust-mini
 cargo init --bin -q
 git add . && git commit -q -m "init"
 
-# C) from_scratch 路径无需手动准备，Miragenty 会自动在 ~/miragenty-workspaces/<slug>/ 下建目录
+# C) from_scratch 路径无需手动准备，AgentSwarm 会自动在 ~/agent_swarm-workspaces/<slug>/ 下建目录
 ```
 
 ### 1.6 找到数据库路径（验收过程中要查 SQLite）
 
 | 操作系统 | 路径 |
 |---|---|
-| macOS | `~/Library/Application Support/com.miragenty.app/miragenty.db` |
-| Linux | `~/.local/share/com.miragenty.app/miragenty.db` |
-| Windows | `%APPDATA%\com.miragenty.app\miragenty.db` |
+| macOS | `~/Library/Application Support/com.agentswarm.app/agent_swarm.db` |
+| Linux | `~/.local/share/com.agentswarm.app/agent_swarm.db` |
+| Windows | `%APPDATA%\com.agentswarm.app\agent_swarm.db` |
 
 之后凡是说「打开 DB 查表」，都是指对这个文件运行 `sqlite3`：
 
 ```bash
-sqlite3 "~/Library/Application Support/com.miragenty.app/miragenty.db"
+sqlite3 "~/Library/Application Support/com.agentswarm.app/agent_swarm.db"
 # 进去后用 .tables 查表，用 SELECT 查内容，用 .quit 退出
 ```
 
-> ⚠️ Miragenty 在跑时持有数据库锁。要在 Miragenty 之外查表，**先关 Miragenty 再查**，或者在另一个 shell 里用 `sqlite3 -readonly` 打开。
+> ⚠️ AgentSwarm 在跑时持有数据库锁。要在 AgentSwarm 之外查表，**先关 AgentSwarm 再查**，或者在另一个 shell 里用 `sqlite3 -readonly` 打开。
 
 ---
 
@@ -150,7 +150,7 @@ pnpm build 2>&1 | tail -5
 
 ### 3.1 操作步骤
 
-1. 在 Miragenty 左上角点 **+ New Mission**。
+1. 在 AgentSwarm 左上角点 **+ New Mission**。
 2. 弹出对话框，标题 **New Mission**：
    - 在大文本框输入：`实现一个用户认证系统：邮箱注册、密码登录、密码重置。`
    - **项目仓库** 区域：选 **从零开始**（默认就是这个）。
@@ -165,7 +165,7 @@ pnpm build 2>&1 | tail -5
 | 项 | 内容 |
 |---|---|
 | **预期** | 对话框关闭，回到 Mission 列表，看到刚创建的 Mission（标题前 6–10 字会自动从描述里截取）。 |
-| **DB 验证** | `sqlite3 …miragenty.db "SELECT id, title, repo_origin, repo_path, status FROM missions ORDER BY created_at DESC LIMIT 1;"` ——应输出一行：`repo_origin=from_scratch`、`repo_path` 形如 `/Users/<you>/miragenty-workspaces/<slug>`、`status` 为 `draft` 或 `planning`。 |
+| **DB 验证** | `sqlite3 …agent_swarm.db "SELECT id, title, repo_origin, repo_path, status FROM missions ORDER BY created_at DESC LIMIT 1;"` ——应输出一行：`repo_origin=from_scratch`、`repo_path` 形如 `/Users/<you>/agent_swarm-workspaces/<slug>`、`status` 为 `draft` 或 `planning`。 |
 | **文件系统验证** | 上述 `repo_path` 目录真实存在，且执行 `git -C <repo_path> log --oneline` 至少有 1 条 commit（初始提交）。 |
 | **通过?** | ☐ |
 
@@ -197,7 +197,7 @@ Planner 完成后，主画布显示 DAG。**鼠标悬停** 在任意节点上，
 | **预期 ②（产出徽章）** | 至少有 1 个节点在 Role 徽章右侧多一个 `✨ N` 形 pill（N ≥ 1），代表它声明了 N 个 produces_artifacts；hover 这个 pill 自带 OS-level tooltip 显示 `local_name · artifact_type`。 |
 | **预期 ③（节点 hover tooltip）** | 节点 tooltip 头部显示完整 Role 徽章（带文字 "Implementer" 等），下方依次出现：描述、`Expected: …`（一行需求验收语）、虚线框包住的 Produces / Consumes / Skills 三类 chip 区块（不要求三类都出现，但至少出现一类的 Mission 应当 ≥ 70%）、最后一行 `Status: pending`。 |
 | **预期 ④（边上的 ArtifactBadge）** | 如果 DAG 至少有一条依赖边，且 Planner 写了 `consumes_artifacts`：那条边的中点会有一个**蓝色描边小圆点 + 数字**。鼠标 hover 圆点显示 `Artifacts: <local_name>, …`。**对于 Quick Plan 的简单需求，可以接受 0 条边带 ArtifactBadge——只要 M-09 在 Pre-flight 路径下通过即可**。 |
-| **DB 验证** | `sqlite3 …miragenty.db "SELECT id, role, expected_output, additional_skills, produces_artifacts, file_scope_hints FROM tasks WHERE mission_id='<上一步的 mission id>';"`：每一行 `role` 非空（最差也是 `implementer`），`expected_output` 非空字符串，`produces_artifacts` 是合法 JSON 数组（至少有 1 行不是 `[]`），`file_scope_hints` 是 `{"definite":[...], "possible":[...]}` 的 JSON。 |
+| **DB 验证** | `sqlite3 …agent_swarm.db "SELECT id, role, expected_output, additional_skills, produces_artifacts, file_scope_hints FROM tasks WHERE mission_id='<上一步的 mission id>';"`：每一行 `role` 非空（最差也是 `implementer`），`expected_output` 非空字符串，`produces_artifacts` 是合法 JSON 数组（至少有 1 行不是 `[]`），`file_scope_hints` 是 `{"definite":[...], "possible":[...]}` 的 JSON。 |
 | **通过?** | ☐ |
 
 ### M-05 状态流转
@@ -220,7 +220,7 @@ Planner 完成后，主画布显示 DAG。**鼠标悬停** 在任意节点上，
 1. 再次点 **+ New Mission**。
 2. 大文本框输入：`在已有项目里加一个密码重置流程，复用现有的邮件发送能力，但不要动 src/legacy。`
 3. **项目仓库** 选 **已有仓库**。
-4. 点出现的 **选择目录…** 按钮，选 1.5 创建的 `~/miragenty-fm15-test/existing-repo`，然后点 **下一步 →**。
+4. 点出现的 **选择目录…** 按钮，选 1.5 创建的 `~/agent_swarm-fm15-test/existing-repo`，然后点 **下一步 →**。
 5. 第二步选 **💬 Pre-flight 澄清**。
 6. 进入 Pre-flight 视图（标题区会有 "Pre-flight Mission"，分左右两栏：左是对话，右是 Contract 面板）。
 7. **跟 AI 对话 2–3 轮**：每轮点它给出的选项按钮，或者输入简短回答（如"邮件用现有 SMTP"、"密码强度 ≥ 8 位含大小写和数字"）。
@@ -231,8 +231,8 @@ Planner 完成后，主画布显示 DAG。**鼠标悬停** 在任意节点上，
 
 | 项 | 内容 |
 |---|---|
-| **DB 验证 ①** | `sqlite3 …miragenty.db "SELECT mission_id, signed_at FROM mission_contracts ORDER BY created_at DESC LIMIT 1;"`：返回 1 行，`signed_at` 非 NULL（ISO 时间）。 |
-| **DB 验证 ②** | `sqlite3 …miragenty.db "SELECT section, text FROM contract_items WHERE contract_id=(SELECT id FROM mission_contracts ORDER BY created_at DESC LIMIT 1);"`：至少有 2 行 `section=scope` 和 1 行 `section=exclusions`，且 `exclusions` 里有一行包含 `legacy`（不区分大小写也行，AI 用什么写法都可以）。 |
+| **DB 验证 ①** | `sqlite3 …agent_swarm.db "SELECT mission_id, signed_at FROM mission_contracts ORDER BY created_at DESC LIMIT 1;"`：返回 1 行，`signed_at` 非 NULL（ISO 时间）。 |
+| **DB 验证 ②** | `sqlite3 …agent_swarm.db "SELECT section, text FROM contract_items WHERE contract_id=(SELECT id FROM mission_contracts ORDER BY created_at DESC LIMIT 1);"`：至少有 2 行 `section=scope` 和 1 行 `section=exclusions`，且 `exclusions` 里有一行包含 `legacy`（不区分大小写也行，AI 用什么写法都可以）。 |
 | **通过?** | ☐ |
 
 ### M-07 ⚑ Pre-flight 路径的 Planner 也跑 Agent Loop
@@ -249,7 +249,7 @@ Planner 完成后，主画布显示 DAG。**鼠标悬停** 在任意节点上，
 
 | 项 | 内容 |
 |---|---|
-| **DB 验证** | `sqlite3 …miragenty.db "SELECT tool_name, tool_args FROM planner_steps WHERE session_id=(SELECT id FROM planner_sessions WHERE mission_id='<id>' ORDER BY created_at DESC LIMIT 1) AND tool_name IN ('read_file','list_directory','search_files');"`：**至少返回 1 行**（典型 3–8 行）。这意味着 Planner 真的探索了你 1.5 准备的 `existing-repo` 目录。 |
+| **DB 验证** | `sqlite3 …agent_swarm.db "SELECT tool_name, tool_args FROM planner_steps WHERE session_id=(SELECT id FROM planner_sessions WHERE mission_id='<id>' ORDER BY created_at DESC LIMIT 1) AND tool_name IN ('read_file','list_directory','search_files');"`：**至少返回 1 行**（典型 3–8 行）。这意味着 Planner 真的探索了你 1.5 准备的 `existing-repo` 目录。 |
 | **节点 file_scope_hints 验证** | `SELECT id, file_scope_hints FROM tasks WHERE mission_id='<id>';`：**至少 1 个 task** 的 `file_scope_hints` 中，`definite` 或 `possible` 列表里出现真实路径（如 `src/auth/login.ts`），而不是凭空捏造的全 `[]`。 |
 | **通过?** | ☐ |
 
@@ -269,7 +269,7 @@ Planner 完成后，主画布显示 DAG。**鼠标悬停** 在任意节点上，
 
 | 项 | 内容 |
 |---|---|
-| **DB 验证（scope 覆盖）** | `sqlite3 …miragenty.db "SELECT tool_name, tool_result FROM planner_steps WHERE session_id=(SELECT id FROM planner_sessions WHERE mission_id='<id>' ORDER BY created_at DESC LIMIT 1) AND tool_name='validate_plan';"`：返回 ≥ 1 行。如果 LLM 一次就把每条 scope 覆盖好，`tool_result` 中可能没有 warn——这是正面情况。如果有 warn，应当看到形如 `"code":"WARN_SCOPE_NOT_COVERED"` 或 `"code":"WARN_EXCLUSION_TOUCHED"` 的字段，且 `"severity":"warn"`。 |
+| **DB 验证（scope 覆盖）** | `sqlite3 …agent_swarm.db "SELECT tool_name, tool_result FROM planner_steps WHERE session_id=(SELECT id FROM planner_sessions WHERE mission_id='<id>' ORDER BY created_at DESC LIMIT 1) AND tool_name='validate_plan';"`：返回 ≥ 1 行。如果 LLM 一次就把每条 scope 覆盖好，`tool_result` 中可能没有 warn——这是正面情况。如果有 warn，应当看到形如 `"code":"WARN_SCOPE_NOT_COVERED"` 或 `"code":"WARN_EXCLUSION_TOUCHED"` 的字段，且 `"severity":"warn"`。 |
 | **故意触发实验（可选，10 分钟）** | 1) 重新建一个 from_existing Mission，需求写成"重写 src/legacy 模块"。2) Pre-flight 时，故意在 Exclusions 里加一条"不要修改 src/legacy"。3) Sign 后观察 PlannerLoopPanel 中 `validate_plan` 的 result。**预期**：要么 LLM 自己改任务路径避开冲突，要么至少出现一次 `WARN_EXCLUSION_TOUCHED`。无论哪一种，最终 finalize 仍能成功（warn 不阻塞）。 |
 | **通过?** | ☐ |
 
@@ -305,10 +305,10 @@ Planner 完成后，主画布显示 DAG。**鼠标悬停** 在任意节点上，
 
 | 项 | 内容 |
 |---|---|
-| **预期 ①（无报错）** | 退出 Miragenty（关窗口），回看 1.3 终端：搜索 `ERROR ` 关键字（注意大小写）。**预期**：除上面故意触发的 fetch deny / host blocked 之外，没有任何未捕获 ERROR；尤其不应有 `panicked at`、`thread '...' panicked` 字样。 |
-| **预期 ②（DB schema）** | `sqlite3 …miragenty.db ".tables"` 应包含：`missions`, `tasks`, `task_dependencies`, `mission_contracts`, `contract_items`, `preflight_sessions`, `planner_sessions`, `planner_steps`, `planner_session_fetch_grants`, `artifacts`, `task_base_conflicts`, `merge_records`, `mission_chats`。一张都不能少。 |
-| **预期 ③（tasks schema）** | `sqlite3 …miragenty.db "PRAGMA table_info(tasks);"` 应包含字段 `role`, `expected_output`, `additional_skills`, `produces_artifacts`, `consumes_artifacts`, `file_scope_hints`, `guardrails`, `actual_files_modified`, `last_error`, `last_failed_at`。`PRAGMA table_info(task_dependencies);` 应包含 `artifact_refs`。 |
-| **预期 ④（重启不丢数据）** | 关 Miragenty 再 `pnpm tauri dev` 启动一次：之前创建的 missions 全部出现在左侧列表，点开 DAG 仍能看到 RoleBadge / ArtifactBadge。 |
+| **预期 ①（无报错）** | 退出 AgentSwarm（关窗口），回看 1.3 终端：搜索 `ERROR ` 关键字（注意大小写）。**预期**：除上面故意触发的 fetch deny / host blocked 之外，没有任何未捕获 ERROR；尤其不应有 `panicked at`、`thread '...' panicked` 字样。 |
+| **预期 ②（DB schema）** | `sqlite3 …agent_swarm.db ".tables"` 应包含：`missions`, `tasks`, `task_dependencies`, `mission_contracts`, `contract_items`, `preflight_sessions`, `planner_sessions`, `planner_steps`, `planner_session_fetch_grants`, `artifacts`, `task_base_conflicts`, `merge_records`, `mission_chats`。一张都不能少。 |
+| **预期 ③（tasks schema）** | `sqlite3 …agent_swarm.db "PRAGMA table_info(tasks);"` 应包含字段 `role`, `expected_output`, `additional_skills`, `produces_artifacts`, `consumes_artifacts`, `file_scope_hints`, `guardrails`, `actual_files_modified`, `last_error`, `last_failed_at`。`PRAGMA table_info(task_dependencies);` 应包含 `artifact_refs`。 |
+| **预期 ④（重启不丢数据）** | 关 AgentSwarm 再 `pnpm tauri dev` 启动一次：之前创建的 missions 全部出现在左侧列表，点开 DAG 仍能看到 RoleBadge / ArtifactBadge。 |
 | **通过?** | ☐ |
 
 ---
@@ -331,7 +331,7 @@ Planner 完成后，主画布显示 DAG。**鼠标悬停** 在任意节点上，
 
 | 项 | 内容 |
 |---|---|
-| **DB 验证 ①** | `sqlite3 …miragenty.db "SELECT task_id, parent_count, conflict_count, layer_summary FROM task_base_conflicts ORDER BY created_at;"`：**至少有 1 行**（依赖任务跑前一定会写）；对叶子任务 `parent_count` ≥ 1，`layer_summary` 形如 `"auto"` / `"heuristic_theirs"` / `"llm_resolve"`。 |
+| **DB 验证 ①** | `sqlite3 …agent_swarm.db "SELECT task_id, parent_count, conflict_count, layer_summary FROM task_base_conflicts ORDER BY created_at;"`：**至少有 1 行**（依赖任务跑前一定会写）；对叶子任务 `parent_count` ≥ 1，`layer_summary` 形如 `"auto"` / `"heuristic_theirs"` / `"llm_resolve"`。 |
 | **文件系统验证** | `git -C <repo_path> branch -a`：能看到 `task-base/<task_id>` 类型分支（每个有依赖的任务一条），以及 `agent/<task_id>` 类型分支。 |
 | **前端事件验证** | 在执行过程中切到 **Workspace** 视图，每个有上游的任务在分配前能看到一条 toast / 日志条目（`task-base-prepared` 事件），含 `parentCount` 与 `conflictCount`。 |
 | **通过?** | ☐ |
@@ -349,7 +349,7 @@ Planner 完成后，主画布显示 DAG。**鼠标悬停** 在任意节点上，
 
 | 项 | 内容 |
 |---|---|
-| **操作** | 用 1.5 准备的 `~/miragenty-fm15-test/rust-mini` 仓库 from_existing 创建 mission，需求："给 main 加一个命令行参数解析（用 std::env::args），把第一个参数作为 greeting 文案打印；附 README 一行说明。" Quick Plan → Confirm → Start。 |
+| **操作** | 用 1.5 准备的 `~/agent_swarm-fm15-test/rust-mini` 仓库 from_existing 创建 mission，需求："给 main 加一个命令行参数解析（用 std::env::args），把第一个参数作为 greeting 文案打印；附 README 一行说明。" Quick Plan → Confirm → Start。 |
 | **预期 ①** | 任意 task 的 system_prompt（agent_events 第一条）必含 `[Project Structure]` 段（一棵 tree -L 3 风格的目录树，至少出现 `src/main.rs`、`Cargo.toml`）。 |
 | **预期 ②** | 还必含 `[Tech Stack]` 段，至少识别出 `rust` + `cargo`。 |
 | **预期 ③** | 如果该 task 有上游父任务且 prepare_task_base 出现冲突（一般小项目无），还会多出 `[Base Conflicts]` 段，按文件分组列出。 |
@@ -362,7 +362,7 @@ Planner 完成后，主画布显示 DAG。**鼠标悬停** 在任意节点上，
 |---|---|
 | **预期 ①（事件）** | 全部 task completed 后，前端会按拓扑序逐条收到 `mission-merge-progress`（每条带 `branch` 和 `status="merged"`），最后收到 1 条 `mission-merge-completed`。 |
 | **预期 ②（git）** | `git -C <repo_path> log --oneline main`：能看到 N 条 `Merge agent/<task>` 类型的 commit；frontier task 数等于合并 commit 数（叶子节点合，中间被覆盖的不重复合）。 |
-| **DB 验证** | `sqlite3 …miragenty.db "SELECT mission_id, branch, final_strategy FROM merge_records WHERE mission_id='<id>';"`：每条 frontier 都有一行，`final_strategy` 在 `"auto" / "heuristic_theirs" / "llm_resolve"` 之内。 |
+| **DB 验证** | `sqlite3 …agent_swarm.db "SELECT mission_id, branch, final_strategy FROM merge_records WHERE mission_id='<id>';"`：每条 frontier 都有一行，`final_strategy` 在 `"auto" / "heuristic_theirs" / "llm_resolve"` 之内。 |
 | **通过?** | ☐ |
 
 ---
@@ -391,7 +391,7 @@ Planner 完成后，主画布显示 DAG。**鼠标悬停** 在任意节点上，
 
 | 项 | 内容 |
 |---|---|
-| **操作** | 设计一个 fan-out → fan-in 的 4 节点 DAG：A → B、A → C、B → D、C → D；让 B 和 C **同时修改同一个文件的同一段**（例如都要在 `src/lib.rs` 的某行写不同 `pub fn` 签名）。在 Plan 完成后、Start 之前，从 DB 把该 mission 的 `merge_strategy` 改成 `'llm_resolve'`：`UPDATE missions SET merge_strategy='llm_resolve' WHERE id='<id>';`。然后回 Miragenty 启动。 |
+| **操作** | 设计一个 fan-out → fan-in 的 4 节点 DAG：A → B、A → C、B → D、C → D；让 B 和 C **同时修改同一个文件的同一段**（例如都要在 `src/lib.rs` 的某行写不同 `pub fn` 签名）。在 Plan 完成后、Start 之前，从 DB 把该 mission 的 `merge_strategy` 改成 `'llm_resolve'`：`UPDATE missions SET merge_strategy='llm_resolve' WHERE id='<id>';`。然后回 AgentSwarm 启动。 |
 | **预期 ①** | 后端日志里能看到 `LlmProviderResolver: resolving conflict` 或 `llm_merge` 相关行。 |
 | **预期 ②** | `merge_records` 表里至少有一行 `final_strategy='llm_resolve'`，`llm_resolution_succeeded` 为 `1` 或 `0`（成功 / 失败都可观察）。 |
 | **预期 ③** | 若 LLM 解出来：main 分支上能看到一条额外的 `Merge: LLM-resolved` commit；若失败：日志里有 fallback 到 theirs 的提示，**不能崩溃**。 |
@@ -497,7 +497,7 @@ Planner 完成后，主画布显示 DAG。**鼠标悬停** 在任意节点上，
 | **预期 ②** | 默认 5 分钟（`SHELL_DEFAULT_WALL_SECS=300`）后被 kill，错误结构同 ①，`reason` 形如 `"wall_clock 300s exceeded ..."`。 |
 | **操作 ③（expect_long_running）** | Agent 显式 `expect_long_running: true` 跑 `pnpm install`：阈值升到 120s idle / 30min wall，正常完成不被误杀。 |
 | **预期 ③** | 命令在合理时间内成功完成；agent_events 看不到 watchdog kill 字样。 |
-| **失败判定** | 任一情形导致 agent 主进程被卡死、Miragenty 整体无响应 → **判 M-27 不通过**。 |
+| **失败判定** | 任一情形导致 agent 主进程被卡死、AgentSwarm 整体无响应 → **判 M-27 不通过**。 |
 | **通过?** | ☐ |
 
 ### M-28 read-only loop 检测（L3）
@@ -514,7 +514,7 @@ Planner 完成后，主画布显示 DAG。**鼠标悬停** 在任意节点上，
 | 项 | 内容 |
 |---|---|
 | **操作** | 用 M-27 / M-20 等故意触发的失败任务作为对象。 |
-| **DB 验证** | `sqlite3 …miragenty.db "SELECT id, status, last_error, last_failed_at FROM tasks WHERE status='failed' ORDER BY last_failed_at DESC LIMIT 3;"`：每条 `last_error` 非空，前缀含 `timeout:` / `guardrail:` / `worktree_error:` / `cancelled:` / `max_steps:` 之一；`last_failed_at` 是 ISO 时间戳。 |
+| **DB 验证** | `sqlite3 …agent_swarm.db "SELECT id, status, last_error, last_failed_at FROM tasks WHERE status='failed' ORDER BY last_failed_at DESC LIMIT 3;"`：每条 `last_error` 非空，前缀含 `timeout:` / `guardrail:` / `worktree_error:` / `cancelled:` / `max_steps:` 之一；`last_failed_at` 是 ISO 时间戳。 |
 | **UI 验证 ①（DAG 节点 tooltip）** | 在 DAG 上 hover 一个 failed 节点，tooltip 内出现红色块"Last error"，含 last_error 文本和时间。 |
 | **UI 验证 ②（TaskDetailPanel）** | 选中一个 failed 节点，右侧 TaskDetailPanel 出现红色字背景的错误段（`pre` 块），完整显示 `last_error`，下方一行小字显示 `Failed at: <time>`。 |
 | **通过?** | ☐ |
@@ -625,7 +625,7 @@ cd .. && pnpm tsc --noEmit && pnpm test --run && pnpm build
 | DAG 上看不到 Role/Artifact 徽章 | 确认 M-01 通过；如果通过仍看不到，按 M-04 的 DB 验证步骤跑 SQL，如果 DB 字段是空的说明 Planner 阶段就没写对——这是真问题，请截图 + 数据库导出（`.dump tasks` 与 `.dump task_dependencies`）反馈。 |
 | 任何 task 长时间 `running` 不动 | ① 看 Workspace 上该 agent 的 shell 块是否还在更新——若 stdout 还在打，等它跑完。② 若 shell 块停止但 agent 仍 running 超过 30min，是 wall-clock 兜底应触发但未触发，这是真 bug。③ 改 Settings 里的 `agent_timeout_seconds` 临时降到 600 验证一下兜底逻辑。 |
 | Restart 后还是失败 | 看 `tasks.last_error`。若是 `worktree_error: ...` 类原因，说明仓库目录被外部改坏，删掉 `<repo_path>/.git/worktrees/` 后再 Restart。 |
-| `sqlite3` 提示 `database is locked` | Miragenty 在跑时持锁。先关 Miragenty 再查，或者改用 `sqlite3 -readonly <file>`。 |
+| `sqlite3` 提示 `database is locked` | AgentSwarm 在跑时持锁。先关 AgentSwarm 再查，或者改用 `sqlite3 -readonly <file>`。 |
 | Workspace 上看不到 shell 流 | ① 当前 task 没跑 shell 命令，看 events 是否有 `tool_use shell_exec`。② DevTools Console 看 `agent-tool-stream` 事件是否有到达。③ 若都没有，是事件桥接 bug，反馈。 |
 
 ---
@@ -639,12 +639,12 @@ cd .. && pnpm tsc --noEmit && pnpm test --run && pnpm build
 - 操作复现路径：1. 我点了…  2. 我看到…  3. 期望是…
 - 终端关键日志（贴最后 50 行）：
 - 数据库导出：
-  sqlite3 …miragenty.db ".dump missions"           > /tmp/missions.sql
-  sqlite3 …miragenty.db ".dump tasks"              > /tmp/tasks.sql
-  sqlite3 …miragenty.db ".dump task_dependencies"  > /tmp/deps.sql
-  sqlite3 …miragenty.db ".dump planner_steps"      > /tmp/planner_steps.sql
-  sqlite3 …miragenty.db ".dump merge_records"      > /tmp/merge_records.sql
-  sqlite3 …miragenty.db ".dump task_base_conflicts"> /tmp/task_base_conflicts.sql
+  sqlite3 …agent_swarm.db ".dump missions"           > /tmp/missions.sql
+  sqlite3 …agent_swarm.db ".dump tasks"              > /tmp/tasks.sql
+  sqlite3 …agent_swarm.db ".dump task_dependencies"  > /tmp/deps.sql
+  sqlite3 …agent_swarm.db ".dump planner_steps"      > /tmp/planner_steps.sql
+  sqlite3 …agent_swarm.db ".dump merge_records"      > /tmp/merge_records.sql
+  sqlite3 …agent_swarm.db ".dump task_base_conflicts"> /tmp/task_base_conflicts.sql
 - 屏幕截图（DAG 视图 / Tooltip / PlannerLoopPanel / MissionDeliveryPanel / Workspace shell 块）
 ```
 

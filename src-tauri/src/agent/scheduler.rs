@@ -304,20 +304,47 @@ impl Scheduler {
         }
         for (defect, wave) in &outcome.expansions {
             Self::emit_rework_events(app, mission_id, defect, wave, cfg.max_total_rework_waves);
+            // Phase 4: Thread 时间线追加摘要级 mission_event（不打断主对话流）。
+            let content = format!(
+                "Rework wave {} spawned for task {}: {} replacement task(s).",
+                wave.waves_used,
+                defect.target_task_id,
+                wave.cloned.len()
+            );
+            let meta = serde_json::json!({
+                "event": "rework_wave_spawned",
+                "wave": wave.waves_used,
+                "wave_id": wave.wave_id,
+                "defect_id": defect.id,
+                "target_task_id": defect.target_task_id,
+            })
+            .to_string();
+            let emitted = db
+                .with_conn(|conn| {
+                    crate::db::threads::append_mission_event_for_mission(
+                        conn,
+                        mission_id,
+                        "rework_wave_spawned",
+                        &content,
+                        Some(&meta),
+                    )
+                })
+                .ok()
+                .flatten();
+            if let Some(message) = emitted {
+                let thread_id = message.thread_id.clone();
+                let _ = app.emit(
+                    "thread-message-created",
+                    crate::agent::thread_session::ThreadMessageCreatedPayload {
+                        thread_id,
+                        message,
+                    },
+                );
+            }
         }
 
         if let Some(new_status) = outcome.terminal.as_deref() {
             let action = Self::run_terminal_delivery_side_effects(&db, mission_id, new_status);
-            if action.spawn_merge {
-                // FM-15 FR-08.2 (3): merge 路径含 async LLM 解冲突，必须在 tokio task 里跑。
-                // 这里 spawn 不阻塞 poll loop 的退出；delivery snapshot 已在 spawn 前 best-effort 落库。
-                let mid = mission_id.to_string();
-                let rp = repo_path.clone();
-                let app_clone = app.clone();
-                tokio::spawn(async move {
-                    Self::merge_completed_mission(mid, rp, app_clone).await;
-                });
-            }
             let _ = app.emit(
                 "mission-status-changed",
                 MissionStatusChangedPayload {
@@ -326,6 +353,26 @@ impl Scheduler {
                     to: new_status.to_string(),
                 },
             );
+            if action.spawn_merge {
+                // FM-15 FR-08.2 (3): merge 路径含 async LLM 解冲突，必须在 tokio task 里跑。
+                // 这里 spawn 不阻塞 poll loop 的退出；delivery snapshot 已在 spawn 前 best-effort 落库。
+                // Handoff 在 merge 结束后再生成，以便 `changes.merge_status` / conflict 信息
+                // 反映最终合并结果。
+                let mid = mission_id.to_string();
+                let rp = repo_path.clone();
+                let app_clone = app.clone();
+                let waves = cfg.max_total_rework_waves as u32;
+                tokio::spawn(async move {
+                    Self::merge_completed_mission(mid.clone(), rp, app_clone.clone()).await;
+                    Self::generate_terminal_handoff_best_effort(&app_clone, &mid, waves);
+                });
+            } else {
+                Self::generate_terminal_handoff_best_effort(
+                    app,
+                    mission_id,
+                    cfg.max_total_rework_waves as u32,
+                );
+            }
         }
     }
 }
@@ -464,6 +511,73 @@ impl Scheduler {
                 "failed to generate terminal mission delivery snapshot"
             );
         }
+    }
+
+    /// Phase 1: mission 进入终态后生成 Handoff Artifact 并通知 origin Thread 回到 idle。
+    /// best-effort：失败只记日志，不影响 mission 终态本身。
+    fn generate_terminal_handoff_best_effort(
+        app: &tauri::AppHandle,
+        mission_id: &str,
+        max_rework_waves: u32,
+    ) {
+        use crate::agent::handoff::generate_and_persist_handoff_on_conn;
+        use crate::agent::thread_session::{
+            ThreadHandoffReadyPayload, ThreadMessageCreatedPayload, ThreadStatusChangedPayload,
+        };
+        use crate::db::threads as thread_queries;
+
+        let db = app.state::<Database>();
+        let persisted = match db.with_conn(|conn| {
+            generate_and_persist_handoff_on_conn(conn, mission_id, max_rework_waves, false)
+        }) {
+            Ok(persisted) => persisted,
+            Err(err) => {
+                tracing::warn!(
+                    mission_id = %mission_id,
+                    error = %err,
+                    "failed to generate terminal handoff artifact"
+                );
+                return;
+            }
+        };
+
+        let thread_id = persisted.handoff.thread_id.clone();
+        let thread_row = db
+            .with_conn(|conn| thread_queries::get_thread(conn, &thread_id))
+            .ok()
+            .flatten();
+        let project_id = thread_row
+            .as_ref()
+            .map(|t| t.project_id.clone())
+            .unwrap_or_default();
+        let session_id = thread_row.and_then(|t| t.acp_session_id);
+        let _ = app.emit(
+            "thread-message-created",
+            ThreadMessageCreatedPayload {
+                thread_id: thread_id.clone(),
+                message: persisted.message.clone(),
+            },
+        );
+        let _ = app.emit(
+            "thread-handoff-ready",
+            ThreadHandoffReadyPayload {
+                thread_id: thread_id.clone(),
+                project_id,
+                mission_id: mission_id.to_string(),
+                handoff_id: persisted.handoff.id.clone(),
+                artifact: persisted.artifact.clone(),
+                message: persisted.message.clone(),
+            },
+        );
+        let _ = app.emit(
+            "thread-status-changed",
+            ThreadStatusChangedPayload {
+                thread_id,
+                status: "idle".to_string(),
+                session_id,
+                active_mission_id: None,
+            },
+        );
     }
 
     /// FM-15 Phase 2 (FR-08): mission 终态合并 —— frontier merge。
@@ -1249,7 +1363,7 @@ impl Scheduler {
                 }
             }
             // P2-1 Phase C: 按 `allow_command_hooks` 加载 workspace 的
-            // `.miragenty/hooks.json`。flag 为 false 时 loader 立即返回空 outcome，
+            // `.agent_swarm/hooks.json`。flag 为 false 时 loader 立即返回空 outcome，
             // **不读任何文件**——见 [`crate::agent::hooks::config`] 安全 doc。
             let mut hook_registry = crate::agent::hooks::HookRegistry::new();
             let outcome = crate::agent::hooks::config::load_workspace_hooks(

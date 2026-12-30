@@ -119,7 +119,11 @@ export const AskUserQuestionLine = memo(function AskUserQuestionLine({
   };
 
   return (
-    <div className={askStyles.card}>
+    <div
+      className={askStyles.card}
+      data-component="AskUserQuestionLine"
+      data-session={meta.session_id}
+    >
       <div className={askStyles.header}>
         <span className={askStyles.icon}>❓</span>
         <span className={askStyles.title}>

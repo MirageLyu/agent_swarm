@@ -45,13 +45,17 @@ export function DiffViewer({ file, theme, annotations, fileScore, onAnnotationSt
   const { t } = useTranslation("review");
 
   if (!file) {
-    return <div className={styles.placeholder}>{t("viewer.selectFile")}</div>;
+    return (
+      <div className={styles.placeholder} data-component="DiffViewer">
+        {t("viewer.selectFile")}
+      </div>
+    );
   }
 
   const isBinary = file.old_content === null && file.new_content === null;
   if (isBinary) {
     return (
-      <div className={styles.binaryNotice}>
+      <div className={styles.binaryNotice} data-component="DiffViewer">
         {t("viewer.binaryFile")}
       </div>
     );
@@ -61,7 +65,7 @@ export function DiffViewer({ file, theme, annotations, fileScore, onAnnotationSt
   const visibleAnnotations = annotations?.filter((a) => a.status !== "dismissed") ?? [];
 
   return (
-    <div className={styles.container}>
+    <div className={styles.container} data-component="DiffViewer">
       <div className={styles.fileHeader}>
         <span className={styles.filePath}>{file.path}</span>
         {fileScore != null && <FileScore score={fileScore} />}

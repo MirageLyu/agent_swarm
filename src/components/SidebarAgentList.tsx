@@ -12,6 +12,7 @@ export function SidebarAgentList() {
   const sidebarAgents = useAgentStore((s) => s.sidebarAgents);
   const setSidebarAgents = useAgentStore((s) => s.setSidebarAgents);
   const setActiveAgent = useAgentStore((s) => s.setActiveAgent);
+  const setFilterMissionId = useAgentStore((s) => s.setFilterMissionId);
   // FR-06.3: focus 模式由 ui-store.workspaceMode 驱动。此前这里写的是
   // agent-store.setViewMode —— 那个字段没有任何消费者，点击后视图纹丝不动。
   const setWorkspaceMode = useUiStore((s) => s.setWorkspaceMode);
@@ -63,11 +64,14 @@ export function SidebarAgentList() {
 
   const handleClick = useCallback(
     (agentId: string) => {
+      // Sidebar 入口是独立的 Workspace 视图（无 mission 上下文）——清掉上一次
+      // Mission Running stage 留下的全局过滤，否则会停留在旧 mission 的过滤结果上。
+      setFilterMissionId(null);
       setActiveAgent(agentId);
       setWorkspaceMode("focus");
       setActiveView("workspace");
     },
-    [setActiveAgent, setWorkspaceMode, setActiveView],
+    [setFilterMissionId, setActiveAgent, setWorkspaceMode, setActiveView],
   );
 
   if (sidebarAgents.length === 0 && !activeMission) return null;

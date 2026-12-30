@@ -1,9 +1,12 @@
 pub mod agent;
 pub mod benchmark;
 pub mod commands;
+pub mod dag;
+pub mod data_migration;
 pub mod db;
 pub mod error_code;
 pub mod git;
+pub mod harness;
 pub mod llm;
 pub mod mission_template;
 pub mod skills;
@@ -42,7 +45,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilte
 /// 日志子系统初始化。
 ///
 /// - stdout layer：开发期 `cargo tauri dev` 直接看输出
-/// - file layer：生产期落盘到 `<data_dir>/logs/miragenty.log.<rotation-suffix>`
+/// - file layer：生产期落盘到 `<data_dir>/logs/agent_swarm.log.<rotation-suffix>`
 ///   按天滚动，旧文件由用户/OS 自行清理（macOS Finder/Windows 资源管理器都能定位）
 /// - WorkerGuard 必须 `mem::forget` 到全局，否则它 drop 时关闭文件句柄，
 ///   后续 `tracing::*` 调用会静默失败。这里牺牲一个 guard 的生命周期换日志可靠性
@@ -52,7 +55,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilte
 /// - tracing 全局 subscriber 已被设置（极端情况，如重复 init）：忽略错误
 fn init_logging(data_dir: &Path) {
     let env_filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("miragenty=debug,info"));
+        .unwrap_or_else(|_| EnvFilter::new("agent_swarm=debug,info"));
 
     let stdout_layer = tracing_subscriber::fmt::layer()
         .with_target(true)
@@ -63,8 +66,8 @@ fn init_logging(data_dir: &Path) {
 
     match std::fs::create_dir_all(&logs_dir) {
         Ok(()) => {
-            // daily rotation；日志文件名 = miragenty.log.YYYY-MM-DD
-            let appender = tracing_appender::rolling::daily(&logs_dir, "miragenty.log");
+            // daily rotation；日志文件名 = agent_swarm.log.YYYY-MM-DD
+            let appender = tracing_appender::rolling::daily(&logs_dir, "agent_swarm.log");
             // non_blocking 防止文件 IO 阻塞 agent 主循环
             let (non_blocking, guard) = tracing_appender::non_blocking(appender);
             // guard 必须活到进程退出；这里 leak 是可接受的（一次性，~bytes 大小）
@@ -113,9 +116,25 @@ pub fn run() {
                 .app_data_dir()
                 .expect("Failed to resolve app data dir");
 
+            // Phase 5: the identifier changed from com.agentswarm.app to
+            // com.codeagentcli.desktop. Copy a legacy data directory on first
+            // launch before opening the DB or config; failures are non-fatal
+            // and leave the legacy directory untouched.
+            match crate::data_migration::migrate_from_legacy_identifiers(&data_dir) {
+                Ok(Some(source)) => tracing::info!(
+                    "[data] migrated legacy data from {} to {}",
+                    source.display(),
+                    data_dir.display()
+                ),
+                Ok(None) => {}
+                Err(err) => tracing::warn!(
+                    "[data] legacy data migration failed (continuing with fresh data dir): {err}"
+                ),
+            }
+
             // 日志在 data_dir 已知后才初始化。设计要点：
             // - stdout layer：开发期 cargo tauri dev / pnpm tauri dev 看得见
-            // - file layer (rolling daily)：生产期用户机器上落盘到 logs/miragenty.log.YYYY-MM-DD
+            // - file layer (rolling daily)：生产期用户机器上落盘到 logs/agent_swarm.log.YYYY-MM-DD
             //   保留 7 天。后续 export_diagnostics 命令读这个文件
             // - guard 必须 leak 到全局，否则 drop 时会 flush 然后关闭文件，再写就静默失败
             init_logging(&data_dir);
@@ -173,7 +192,10 @@ pub fn run() {
             let skill_count = crate::skills::registry::init_global().all().len();
             tracing::info!("[skills] global registry loaded {skill_count} skills");
 
-            tracing::info!("Miragenty initialized, data_dir: {}", data_dir.display());
+            tracing::info!(
+                "CodeAgentCLI Desktop initialized, data_dir: {}",
+                data_dir.display()
+            );
 
             #[cfg(debug_assertions)]
             if let Some(window) = app.get_webview_window("main") {
@@ -215,6 +237,7 @@ pub fn run() {
             commands::submit_user_question_answer,
             commands::get_mission_cost_summary,
             commands::get_agent_diff,
+            commands::get_project_diff,
             commands::submit_review_action,
             commands::inject_agent_note,
             commands::list_agent_notes,
@@ -280,6 +303,25 @@ pub fn run() {
             // FM-13 lite: insights / anomaly detection
             commands::get_cost_trend,
             commands::get_anomalies,
+            // CodeAgentCLI Desktop Phase 1: Project / Thread / Mission 边界
+            commands::create_project,
+            commands::list_projects,
+            commands::get_or_create_project_for_repo,
+            commands::create_thread,
+            commands::list_threads,
+            commands::get_thread,
+            commands::rename_thread,
+            commands::update_thread_settings,
+            commands::archive_thread,
+            commands::send_thread_message,
+            commands::interrupt_thread,
+            commands::list_thread_messages,
+            commands::resume_thread_session,
+            commands::promote_thread_to_mission,
+            commands::create_mission_from_composer,
+            commands::handoff_mission_to_thread,
+            commands::get_thread_handoff,
+            commands::list_thread_handoffs,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

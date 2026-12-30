@@ -3,7 +3,7 @@
 **功能分支**: `001-coding-agent-eval`  
 **创建日期**: 2026-05-22  
 **状态**: 草稿  
-**输入**: 用户描述: "为 Miragenty 的 Coding Agent 接入高复杂度、对标业界标准的测评系统；重点研究 GA-Technical-Report 中 Task Completion & Token Efficiency 与 Tool-Use Efficiency 两个维度，并规划如何接入本项目。参考仓库：https://github.com/JinyiHan99/GA-Technical-Report.git"
+**输入**: 用户描述: "为 AgentSwarm 的 Coding Agent 接入高复杂度、对标业界标准的测评系统；重点研究 GA-Technical-Report 中 Task Completion & Token Efficiency 与 Tool-Use Efficiency 两个维度，并规划如何接入本项目。参考仓库：https://github.com/JinyiHan99/GA-Technical-Report.git"
 
 ---
 
@@ -11,7 +11,7 @@
 
 ### 1.1 目的
 
-本文档定义 Miragenty 中 Coding Agent 能力测评系统的需求。该系统用于持续、可复现、可对比地评估单个 Coding Agent 的任务完成质量、token 使用效率、工具使用效率、请求效率和执行稳定性，为后续单 Agent 能力强化提供量化反馈闭环。
+本文档定义 AgentSwarm 中 Coding Agent 能力测评系统的需求。该系统用于持续、可复现、可对比地评估单个 Coding Agent 的任务完成质量、token 使用效率、工具使用效率、请求效率和执行稳定性，为后续单 Agent 能力强化提供量化反馈闭环。
 
 ### 1.2 范围
 
@@ -39,8 +39,8 @@
 |------|------|
 | 假设 | Coding Agent 的执行轨迹可由现有 `agent_events`、`cost_records`、`agents`、`tasks` 表重建。 |
 | 假设 | GA-Technical-Report 仓库提供 benchmark 任务定义、输入资产和 grader，但不提供历史运行轨迹、token 统计或工具调用轨迹。 |
-| 假设 | 初期评测目标是 Miragenty 自身 Coding Agent，不要求直接驱动 Claude Code、OpenAI Codex、OpenClaw 等外部 agent。 |
-| 约束 | benchmark 执行必须隔离 workspace，不能污染用户真实仓库或当前 Miragenty 源码树。 |
+| 假设 | 初期评测目标是 AgentSwarm 自身 Coding Agent，不要求直接驱动 Claude Code、OpenAI Codex、OpenClaw 等外部 agent。 |
+| 约束 | benchmark 执行必须隔离 workspace，不能污染用户真实仓库或当前 AgentSwarm 源码树。 |
 | 约束 | 涉及外部网络、shell、文件写入、潜在高成本 LLM 调用时，必须纳入可配置的权限和预算控制。 |
 | 约束 | Python grader 执行存在安全风险，必须在受控目录和有限输入输出约束下运行。 |
 
@@ -48,7 +48,7 @@
 
 | 术语/缩写 | 全称 | 说明 |
 |-----------|------|------|
-| Coding Agent | Miragenty Coding Agent | 基于 `AgentEngine` 执行单个 task 的 Agent。 |
+| Coding Agent | AgentSwarm Coding Agent | 基于 `AgentEngine` 执行单个 task 的 Agent。 |
 | Benchmark Suite | Benchmark Suite | 一组可批量运行的 benchmark 样本集合。 |
 | Benchmark Case | Benchmark Case | 单个评测样本，包含 prompt、资产、预期输出和 grader。 |
 | TSR | Task Success Rate | 任务成功率，成功样本数 / 总样本数。 |
@@ -64,7 +64,7 @@
 
 ### 2.1 系统定位
 
-该功能位于 Miragenty 的 Agent 质量闭环层，服务于“单 Agent 能力强化”。它不是普通测试套件，而是面向 LLM Agent 行为的评测系统，覆盖成功率、效率、成本、轨迹质量和可复现性。它应作为后续优化 Agent prompt、工具集、上下文压缩、恢复机制、guardrail 和 role-specific 行为的量化依据。
+该功能位于 AgentSwarm 的 Agent 质量闭环层，服务于“单 Agent 能力强化”。它不是普通测试套件，而是面向 LLM Agent 行为的评测系统，覆盖成功率、效率、成本、轨迹质量和可复现性。它应作为后续优化 Agent prompt、工具集、上下文压缩、恢复机制、guardrail 和 role-specific 行为的量化依据。
 
 ### 2.2 系统边界
 
@@ -109,7 +109,7 @@ Grader Executor ----> Sample Score ----> Run Aggregator ----> UI / Export / Comp
 
 - 用户要求集中提升 Coding Agent 能力，并先为其接入高复杂度、业界标准级测评系统。
 - GA-Technical-Report 提供评测维度参考：Task Completion & Token Efficiency、Tool-Use Efficiency。
-- 当前 Miragenty 已有 Agent 执行事件、成本记录、工具调用和任务状态基础设施，适合接入 benchmark runner。
+- 当前 AgentSwarm 已有 Agent 执行事件、成本记录、工具调用和任务状态基础设施，适合接入 benchmark runner。
 
 ### 3.2 需求目标
 
@@ -122,7 +122,7 @@ Grader Executor ----> Sample Score ----> Run Aggregator ----> UI / Export / Comp
 
 | 角色 | 职责 | 关注点 |
 |------|------|--------|
-| Miragenty 产品/研发负责人 | 决定 Agent 能力优化方向 | 指标是否可信、是否能发现真实短板、是否能横向对比版本 |
+| AgentSwarm 产品/研发负责人 | 决定 Agent 能力优化方向 | 指标是否可信、是否能发现真实短板、是否能横向对比版本 |
 | Agent 能力开发者 | 优化 Coding Agent 行为 | 失败轨迹、token 浪费点、工具误用点、回归检测 |
 | 测试/发布负责人 | 发布前验证 Agent 能力 | benchmark 可复现、阈值可配置、报告可导出 |
 | 高级用户 | 使用评测结果选择模型/配置 | 成功率、成本、速度、稳定性 |
@@ -429,7 +429,7 @@ FR-010 constrains architecture across runner/metrics
 
 ### 6.1 系统定位
 
-该系统定位为 Miragenty 的 Agent Evaluation Harness，目标用户是 Agent 能力开发者、发布负责人和高级用户。它应达到“可作为优化决策依据”的可信度，而不是仅作为演示功能。
+该系统定位为 AgentSwarm 的 Agent Evaluation Harness，目标用户是 Agent 能力开发者、发布负责人和高级用户。它应达到“可作为优化决策依据”的可信度，而不是仅作为演示功能。
 
 ### 6.2 系统可靠性
 
@@ -538,7 +538,7 @@ GA-Technical-Report 仓库包含技术报告 PDF、README、图片和 datasets�
 
 ### 8.2 Task Completion & Token Efficiency 映射
 
-GA 维度问题：能否以更低 token 成本完成困难任务。Miragenty 映射指标：
+GA 维度问题：能否以更低 token 成本完成困难任务。AgentSwarm 映射指标：
 
 - `task_success` / `task_success_rate`。
 - `input_tokens`、`output_tokens`、`total_tokens`。
@@ -549,7 +549,7 @@ GA 维度问题：能否以更低 token 成本完成困难任务。Miragenty 映
 
 ### 8.3 Tool-Use Efficiency 映射
 
-GA 维度问题：能否用更少工具 schema/调用开销完成专用工具能做的任务。README 和雷达图强调：Task Success Rate、Avg Number of Tokens、Avg Number of Requests、Avg Number of Tool Calls。Miragenty 映射指标：
+GA 维度问题：能否用更少工具 schema/调用开销完成专用工具能做的任务。README 和雷达图强调：Task Success Rate、Avg Number of Tokens、Avg Number of Requests、Avg Number of Tool Calls。AgentSwarm 映射指标：
 
 - `tool_call_count`。
 - `tool_call_count_by_name`。
@@ -558,9 +558,9 @@ GA 维度问题：能否用更少工具 schema/调用开销完成专用工具能
 - `total_tokens`。
 - `task_success`。
 - `runtime_ms`。
-- `read_only_loop_hint_count`、`guardrail_retry_count`、`recovery_attempt_count` 作为 Miragenty 特有诊断指标。
+- `read_only_loop_hint_count`、`guardrail_retry_count`、`recovery_attempt_count` 作为 AgentSwarm 特有诊断指标。
 
-### 8.4 与当前 Miragenty 的可接入点
+### 8.4 与当前 AgentSwarm 的可接入点
 
 - `AgentEngine` 已持久化 `agent_events`，包括 `llm_call`、`tool_use`、`tool_result`、`message`、`status_change`、`error`、`guardrail_*`、`recovery_*`、`hook_*`。
 - `AgentEngine` 已持久化 `cost_records` 并累计 `agents.tokens_used`、`agents.cost_usd`。

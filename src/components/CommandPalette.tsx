@@ -71,6 +71,8 @@ export function CommandPalette() {
   const open = useUiStore((s) => s.commandPaletteOpen);
   const setOpen = useUiStore((s) => s.setCommandPaletteOpen);
   const setActiveView = useUiStore((s) => s.setActiveView);
+  const requestNewThread = useUiStore((s) => s.requestNewThread);
+  const openMissionComposer = useUiStore((s) => s.openMissionComposer);
   const theme = useUiStore((s) => s.theme);
   const setTheme = useUiStore((s) => s.setTheme);
   const missions = useTaskStore((s) => s.missions);
@@ -90,12 +92,21 @@ export function CommandPalette() {
   const allCommands: PaletteCommand[] = useMemo(
     () => [
       {
+        id: "new-thread",
+        label: t("paletteCmd.newThread"),
+        icon: "✚",
+        shortcut: "⌘N",
+        action: () => {
+          requestNewThread();
+          setOpen(false);
+        },
+      },
+      {
         id: "new-mission",
         label: t("paletteCmd.newMission"),
         icon: "🚀",
-        shortcut: "⌘N",
         action: () => {
-          setActiveView("missions");
+          openMissionComposer();
           setOpen(false);
         },
       },
@@ -114,20 +125,11 @@ export function CommandPalette() {
         },
       },
       {
-        id: "workspace",
-        label: t("paletteCmd.switchTo", { view: t("workspace") }),
-        icon: "⊡",
+        id: "thread",
+        label: t("paletteCmd.switchTo", { view: t("thread") }),
+        icon: "◉",
         action: () => {
-          setActiveView("workspace");
-          setOpen(false);
-        },
-      },
-      {
-        id: "review",
-        label: t("paletteCmd.switchTo", { view: t("review") }),
-        icon: "⧉",
-        action: () => {
-          setActiveView("review");
+          setActiveView("thread");
           setOpen(false);
         },
       },
@@ -137,6 +139,24 @@ export function CommandPalette() {
         icon: "◎",
         action: () => {
           setActiveView("missions");
+          setOpen(false);
+        },
+      },
+      {
+        id: "workspace",
+        label: t("paletteCmd.switchTo", { view: t("workspace") }),
+        icon: "▦",
+        action: () => {
+          setActiveView("workspace");
+          setOpen(false);
+        },
+      },
+      {
+        id: "insights",
+        label: t("paletteCmd.switchTo", { view: t("insights") }),
+        icon: "◔",
+        action: () => {
+          setActiveView("insights");
           setOpen(false);
         },
       },
@@ -162,7 +182,16 @@ export function CommandPalette() {
         },
       },
     ],
-    [t, setActiveView, setOpen, theme, setTheme, runningMission],
+    [
+      t,
+      setActiveView,
+      requestNewThread,
+      openMissionComposer,
+      setOpen,
+      theme,
+      setTheme,
+      runningMission,
+    ],
   );
 
   const filtered = useMemo(() => {
@@ -272,6 +301,7 @@ export function CommandPalette() {
     >
       <div
         className={`${styles.palette} ${closing ? styles.paletteClosing : ""}`}
+        data-component="CommandPalette"
         onClick={(e) => e.stopPropagation()}
       >
         <input
@@ -295,13 +325,16 @@ export function CommandPalette() {
             {sendError && <div className={styles.breadcrumbError}>{sendError}</div>}
           </div>
         ) : (
-          <div className={styles.list}>
+          <div className={styles.list} role="listbox">
             {filtered.length === 0 ? (
               <div className={styles.empty}>{t("commandPaletteEmpty")}</div>
             ) : (
               filtered.map((cmd, i) => (
                 <div
                   key={cmd.id}
+                  role="option"
+                  aria-selected={i === selectedIndex}
+                  aria-disabled={cmd.disabled || undefined}
                   className={`${styles.item} ${i === selectedIndex ? styles.itemSelected : ""} ${
                     cmd.disabled ? styles.itemDisabled : ""
                   }`}

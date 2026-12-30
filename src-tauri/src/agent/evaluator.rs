@@ -4,15 +4,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
-use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::db::{queries, Database};
 use crate::git::{DiffFile, WorktreeManager};
-use crate::llm::{
-    stream_chat_with_idle_guard_full, ContentBlock, LlmProvider, LlmRequest, Message, MessageRole,
-    StreamChunk, StreamGuardError,
-};
+use crate::llm::LlmProvider;
 
 // ---- Evaluator output types ----
 
@@ -64,19 +60,17 @@ pub struct EvaluationCompletePayload {
 // ---- Evaluator Agent ----
 
 pub struct EvaluatorAgent {
-    provider: Arc<dyn LlmProvider>,
     model: String,
     app_handle: tauri::AppHandle,
 }
 
 impl EvaluatorAgent {
     pub fn new(
-        provider: Arc<dyn LlmProvider>,
+        _provider: Arc<dyn LlmProvider>,
         model: String,
         app_handle: tauri::AppHandle,
     ) -> Self {
         Self {
-            provider,
             model,
             app_handle,
         }
@@ -124,7 +118,9 @@ impl EvaluatorAgent {
         let diff_text = Self::format_diff(&diff_files);
         let system_prompt = Self::build_system_prompt(&diff_text, &contract_criteria);
 
-        let output = self.call_llm_for_evaluation(&system_prompt).await?;
+        let output = self
+            .call_llm_for_evaluation(&system_prompt, repo_path)
+            .await?;
         let review_id = Uuid::new_v4().to_string();
 
         let score = output.overall_score.clamp(0.0, 10.0);
@@ -306,132 +302,102 @@ impl EvaluatorAgent {
         )
     }
 
-    async fn call_llm_for_evaluation(&self, system_prompt: &str) -> Result<EvaluationOutput> {
-        // **max_tokens 抬到 8192**：reseller 上的 deepseek-v4-pro / glm 等是 reasoning
-        // 模型，会先吞掉一大段 reasoning_tokens 才开始吐 final content。原先 4096 会
-        // 导致 finish_reason=length / content 空——见 deepseek-v4-flash dial-test 数据
-        // (max_tokens=600 → content="" 全被 reasoning 吃光)。8192 给 reasoning 留 4K
-        // 仍有 4K 给 JSON content，足够覆盖大多数 review。
-        let request = LlmRequest {
-            model: self.model.clone(),
-            system: Some(system_prompt.to_string()),
-            messages: vec![Message {
-                role: MessageRole::User,
-                content: vec![ContentBlock::Text {
-                    text:
-                        "Please review the code changes above and output your evaluation as JSON."
-                            .to_string(),
-                }],
-                cache_control: None,
-            }],
-            tools: vec![],
-            max_tokens: 8192,
-            provider_extras: None,
+    /// Unified harness kernel：通过 CodeAgentCLI ACP 做一次 "无工具 + 评审 prompt"
+    /// 的纯 LLM 调用（profile = `HarnessProfile::evaluator()`）。
+    async fn call_llm_for_evaluation(
+        &self,
+        system_prompt: &str,
+        repo_path: &PathBuf,
+    ) -> Result<EvaluationOutput> {
+        use crate::harness::{
+            build_harness_backend, enterprise_env, run_harness, AcpPermissionPolicy,
+            HarnessProfile, HarnessRequest, ToolAllowListPermissionHandler,
         };
 
-        // First attempt
-        match self.try_parse_llm_response(&request).await {
-            Ok(output) => return Ok(output),
-            Err(e) => {
-                tracing::warn!("Evaluator: first LLM parse attempt failed: {e}, retrying (BT-01)");
-            }
+        let cfg = self
+            .app_handle
+            .try_state::<crate::commands::ConfigManager>()
+            .map(|mgr| mgr.get_config_snapshot())
+            .unwrap_or_default();
+
+        let provider_key = if cfg.api_keys.contains_key(&cfg.provider) {
+            cfg.provider.clone()
+        } else {
+            "default".to_string()
+        };
+        let api_key = cfg.api_keys.get(&provider_key).cloned().unwrap_or_default();
+        if api_key.trim().is_empty() {
+            anyhow::bail!("Evaluator: no API key configured for CodeAgentCLI harness");
         }
 
-        // Retry once (BT-01)——但**换个 cap 再试**，而不是原样重放。
-        // 原样重放对"预算被 reasoning 吃光"这类失败是零收益的：同样的输入、同样的
-        // 8192、同样的截断，只是把用户多晾 60s。升档由 registry 的 context_window
-        // clamp，认不出的模型会返回原值，此时行为与从前一致。
-        let escalated = crate::agent::engine::compute_escalated_cap(
-            self.provider.name(),
-            &self.model,
-            request.max_tokens,
+        let env = enterprise_env(&cfg.provider, &cfg.base_url, &api_key, &self.model);
+        let backend = build_harness_backend(
+            &cfg.codeagent_binary,
+            AcpPermissionPolicy::AutoAllow,
         );
-        let retry_request = LlmRequest {
-            max_tokens: escalated,
-            ..request.clone()
-        };
-        if escalated > request.max_tokens {
-            tracing::info!(
-                from_cap = request.max_tokens,
-                to_cap = escalated,
-                "Evaluator: retrying with escalated max_tokens"
-            );
-        }
-        self.try_parse_llm_response(&retry_request)
+
+        let mut profile = HarnessProfile::evaluator();
+        profile.system_prompt = Some(system_prompt.to_string());
+        profile.no_session_persistence = Some(true);
+
+        // Evaluator 是自主评审，不应等待用户审批：`dontAsk` 模式已把所有
+        // ask 转成 deny；这里再挂一个空白名单作为兜底，任何权限请求立即拒绝。
+        let permission_handler = Arc::new(ToolAllowListPermissionHandler::new(Vec::<String>::new()));
+
+        let user_prompt =
+            "Please review the code changes above and output your evaluation as JSON.";
+        let timeout = Duration::from_secs(cfg.evaluator_timeout_seconds.max(1));
+        let mut last_err: Option<anyhow::Error> = None;
+
+        // 保留 BT-01 的"解析失败重试一次"语义（harness 内部已有自己的模型级恢复）。
+        for _attempt in 0..2 {
+            let mut request = HarnessRequest::new(
+                repo_path.clone(),
+                self.model.clone(),
+                user_prompt,
+                profile.clone(),
+            )
+            .with_permission_handler(permission_handler.clone());
+            request.env = env.clone();
+            request.timeout = Some(timeout);
+
+            let outcome = run_harness(
+                backend.as_ref(),
+                request,
+                tokio_util::sync::CancellationToken::new(),
+                &|_| {},
+            )
             .await
-            .context("Evaluator: LLM output parse failed after retry")
-    }
+            .map_err(|e| anyhow::anyhow!("Evaluator: CodeAgentCLI harness failed: {e}"))?;
 
-    /// **改流式 (Single-Agent Uplift, follow-up of f5866369 fix)**：原先用
-    /// `provider.chat()` 走非流式 + scheduler 30s wall-clock timeout，对
-    /// `deepseek-v4-pro`（reasoning model，先 thinking 再输出）+ 33KB 输入 + 4KB
-    /// JSON 输出的负载根本不够 —— BT-05 timeout 在生产稳定触发（dd68c400 案例）。
-    ///
-    /// 现在走 `stream_chat_with_idle_guard`：
-    /// - **idle 阈值 120s**：reasoning 阶段 LLM 可能很久不吐字节，给充裕预算；
-    ///   reseller 真挂掉时仍按 chunk 间隔精准杀。
-    /// - **不向前端转发** chunk：evaluator 是后台 review，UI 不需要看到流；
-    ///   downstream_rx 在本地任务里 drain。但 idle_guard 仍受益于流式语义
-    ///   ——chunked partial fallback 自动接住 reseller 的早断（见
-    ///   `openai_compat::stream_chat` SSE 协议适配段）。
-    /// - **整体 timeout 由 caller 控制**：scheduler.rs 的 wall-clock 改成可配置
-    ///   默认 600s（10 min），不再写死 30s。
-    async fn try_parse_llm_response(&self, request: &LlmRequest) -> Result<EvaluationOutput> {
-        // capacity=64：单步 review 字节数级别，但 chunk 相对小（reasoning 触发频繁
-        // 短 delta），64 够用且不至于因 backpressure 影响生产端。
-        let (tx, mut rx) = mpsc::channel::<StreamChunk>(64);
-
-        // 后台 drain，避免发送侧 backpressure。chunks 内容已经在 LlmResponse 里聚合
-        // 完整版本，这里 drain 仅为不阻塞流。
-        let drain_handle = tokio::spawn(async move {
-            while rx.recv().await.is_some() {
-                // 显式 drop chunk，让 mpsc 不积压
+            if outcome.is_error {
+                let detail = if outcome.errors.is_empty() {
+                    outcome.final_text.chars().take(300).collect::<String>()
+                } else {
+                    outcome.errors.join("; ")
+                };
+                anyhow::bail!("Evaluator: CodeAgentCLI harness reported error: {detail}");
             }
-        });
 
-        let response = match stream_chat_with_idle_guard_full(
-            self.provider.clone(),
-            request.clone(),
-            tx,
-            Duration::from_secs(120),
-            tokio_util::sync::CancellationToken::new(),
-            crate::agent::stream_retry_policy_from_config(&self.app_handle),
-        )
-        .await
-        {
-            Ok(r) => r,
-            Err(StreamGuardError::IdleTimeout { idle_secs, .. }) => {
-                drain_handle.abort();
-                anyhow::bail!(
-                    "Evaluator: LLM stream idle for {idle_secs}s with no further chunks (\
-                     reseller stalled or reasoning loop too long)"
-                );
+            let raw = outcome
+                .structured_output
+                .as_ref()
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| outcome.final_text.clone());
+            match Self::parse_evaluation_json(&raw) {
+                Ok(output) => return Ok(output),
+                Err(e) => {
+                    tracing::warn!(
+                        "Evaluator: CodeAgentCLI harness JSON parse attempt failed: {e}, retrying"
+                    );
+                    last_err = Some(e);
+                }
             }
-            Err(StreamGuardError::Cancelled) => {
-                drain_handle.abort();
-                anyhow::bail!("Evaluator: LLM stream cancelled");
-            }
-            Err(e) => {
-                drain_handle.abort();
-                return Err(anyhow::anyhow!(e.user_message_zh()))
-                    .context("Evaluator: stream_chat failed");
-            }
-        };
+        }
 
-        // drain 任务正常情况下会因 tx drop 自动退出；但保险起见 await 完成。
-        let _ = drain_handle.await;
-
-        let text = response
-            .content
-            .iter()
-            .filter_map(|b| match b {
-                ContentBlock::Text { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("");
-
-        Self::parse_evaluation_json(&text)
+        Err(last_err
+            .unwrap_or_else(|| anyhow::anyhow!("Evaluator: harness returned no output")))
+        .context("Evaluator: CodeAgentCLI harness output parse failed after retry")
     }
 
     pub fn parse_evaluation_json(raw: &str) -> Result<EvaluationOutput> {

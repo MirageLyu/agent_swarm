@@ -25,7 +25,7 @@ export function ReviewActionBar({ currentStatus, disabled, onAction }: ReviewAct
 
   return (
     <>
-      <div className={styles.bar}>
+      <div className={styles.bar} data-component="ReviewActionBar">
         {currentStatus && (
           <span className={styles.statusText}>
             {t("action.statusLabel", { status: t(`action.status.${currentStatus}`) })}
@@ -62,7 +62,11 @@ export function ReviewActionBar({ currentStatus, disabled, onAction }: ReviewAct
 
       {showRevisionDialog && (
         <div className={styles.dialogOverlay} onClick={() => setShowRevisionDialog(false)}>
-          <div className={styles.dialogContent} onClick={(e) => e.stopPropagation()}>
+          <div
+            className={styles.dialogContent}
+            data-component="RevisionDialog"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className={styles.dialogTitle}>{t("action.revisionDialog.title")}</div>
             <textarea
               className={styles.dialogTextarea}

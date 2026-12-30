@@ -53,6 +53,8 @@ export const AgentTerminalPane = memo(function AgentTerminalPane({
     return anchor !== null && el.contains(anchor);
   }, []);
 
+  const reasoningChars = agent.reasoningChars ?? 0;
+
   useEffect(() => {
     if (
       isAtBottomRef.current &&
@@ -66,7 +68,7 @@ export const AgentTerminalPane = memo(function AgentTerminalPane({
     agent.streamBuffer,
     agent.shellBuffer,
     agent.reasoningStartedAt,
-    agent.reasoningBuffer.length,
+    reasoningChars,
     hasActiveSelectionInTerminal,
   ]);
 
@@ -87,7 +89,7 @@ export const AgentTerminalPane = memo(function AgentTerminalPane({
   const isRunning = agent.status === "running";
 
   return (
-    <div className={styles.container}>
+    <div className={styles.container} data-component="AgentTerminalPane">
       <div className={styles.header}>
         <span className={styles.statusDot} data-status={agent.status} />
         <span className={styles.agentName}>{taskTitle || agent.name}</span>
@@ -155,7 +157,7 @@ export const AgentTerminalPane = memo(function AgentTerminalPane({
             {agent.reasoningStartedAt !== null && (
               <ThinkingIndicator
                 startedAt={agent.reasoningStartedAt}
-                chars={agent.reasoningBuffer.length}
+                chars={reasoningChars}
               />
             )}
             {agent.streamBuffer && (

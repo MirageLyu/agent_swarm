@@ -159,7 +159,7 @@ for await (const update of streamingToolExecutor.getRemainingResults()) {
 
 ### 2.2 当前协议的限制
 
-Miragenty `llm/types.rs` 的 `StreamChunkKind`：
+AgentSwarm `llm/types.rs` 的 `StreamChunkKind`：
 
 ```rust
 pub enum StreamChunkKind {

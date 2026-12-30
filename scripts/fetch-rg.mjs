@@ -138,7 +138,7 @@ async function main() {
     throw new Error(`SHA-256 mismatch for ${entry.archive}: expected ${entry.sha256}, got ${actualSha}`);
   }
 
-  const extractDir = await mkdtemp(path.join(tmpdir(), 'miragenty-rg-'));
+  const extractDir = await mkdtemp(path.join(tmpdir(), 'agent_swarm-rg-'));
   try {
     if (entry.archiveType !== 'tar.gz') {
       throw new Error(`Unsupported archive type: ${entry.archiveType}`);

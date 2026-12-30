@@ -16,6 +16,7 @@ use thiserror::Error;
 
 use crate::agent::artifacts::{self, ArtifactDecl};
 use crate::agent::planner::{FileScopeHints, PlannerOutput, PlannerTask};
+use crate::dag::{reduce_dependency_list, reduce_transitive_dependencies};
 use crate::agent::roles;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -295,6 +296,9 @@ impl PlannerState {
                 });
             }
         }
+        // Keep only direct predecessors: remove duplicates and any dependency
+        // already implied transitively by another declared dependency.
+        let depends_on = reduce_dependency_list(&input.depends_on, &self.dependency_map());
 
         // FM-15 v2.2 (S3-5) 富字段校验
         validate_additional_skills(&input.id, &input.role, &input.additional_skills)?;
@@ -308,7 +312,7 @@ impl PlannerState {
             title: input.title,
             description: input.description,
             complexity: input.complexity,
-            depends_on: input.depends_on.clone(),
+            depends_on,
             expected_output: Some(input.expected_output),
             role: Some(input.role),
             additional_skills: input.additional_skills,
@@ -360,12 +364,22 @@ impl PlannerState {
                 depends_on: depends_on.to_string(),
             });
         }
-        // 已存在则幂等
-        let task = self.tasks.get_mut(task_id).unwrap();
-        if task.depends_on.iter().any(|d| d == depends_on) {
+        // 已存在或被其他依赖传递蕴含：幂等返回，不记录冗余直连边。
+        let exists = self
+            .tasks
+            .get(task_id)
+            .unwrap()
+            .depends_on
+            .iter()
+            .any(|d| d == depends_on);
+        if exists || self.transitive_dependencies(task_id).contains(depends_on) {
             return Ok(());
         }
-        task.depends_on.push(depends_on.to_string());
+        self.tasks
+            .get_mut(task_id)
+            .unwrap()
+            .depends_on
+            .push(depends_on.to_string());
         if self.has_cycle() {
             // 回滚
             let task = self.tasks.get_mut(task_id).unwrap();
@@ -375,7 +389,23 @@ impl PlannerState {
                 to: depends_on.to_string(),
             });
         }
+        // 新边可能让同一 task 的其他直连边变成传递冗余（例如先依赖 A，
+        // 再依赖 B 且 B 依赖 A），统一做一次传递约简。
+        let deps_map = self.dependency_map();
+        let reduced = {
+            let task = self.tasks.get(task_id).unwrap();
+            reduce_dependency_list(&task.depends_on, &deps_map)
+        };
+        self.tasks.get_mut(task_id).unwrap().depends_on = reduced;
         Ok(())
+    }
+
+    /// 供传递约简使用的内存依赖图快照。
+    fn dependency_map(&self) -> HashMap<String, Vec<String>> {
+        self.tasks
+            .iter()
+            .map(|(id, task)| (id.clone(), task.depends_on.clone()))
+            .collect()
     }
 
     pub fn revise_task(&mut self, input: ReviseTaskInput) -> Result<(), PlannerStateError> {
@@ -728,9 +758,13 @@ impl PlannerState {
         }
         self.mission_title = Some(mission_title.clone());
         self.finalized = true;
+        let mut tasks: Vec<PlannerTask> = self.tasks().into_iter().cloned().collect();
+        // Safety net: write APIs already maintain the reduction invariant, but
+        // keep finalize defensive for any future mutation path.
+        reduce_transitive_dependencies(&mut tasks);
         Ok(PlannerOutput {
             mission_title,
-            tasks: self.tasks().into_iter().cloned().collect(),
+            tasks,
         })
     }
 
@@ -988,6 +1022,60 @@ mod tests {
         s.add_dependency("T2", "T1").unwrap();
         s.add_dependency("T2", "T1").unwrap();
         assert_eq!(s.get("T2").unwrap().depends_on.len(), 1);
+    }
+
+    #[test]
+    fn propose_task_prunes_transitive_dependencies() {
+        let mut s = PlannerState::new();
+        s.propose_task(p("T1", "architect")).unwrap();
+        let mut t2 = p("T2", "implementer");
+        t2.depends_on = vec!["T1".into()];
+        s.propose_task(t2).unwrap();
+        let mut t3 = p("T3", "tester");
+        t3.depends_on = vec!["T1".into(), "T2".into()];
+        s.propose_task(t3).unwrap();
+        assert_eq!(s.get("T3").unwrap().depends_on, vec!["T2"]);
+    }
+
+    #[test]
+    fn add_dependency_ignores_transitively_implied_edge() {
+        let mut s = PlannerState::new();
+        s.propose_task(p("T1", "architect")).unwrap();
+        s.propose_task(p("T2", "implementer")).unwrap();
+        s.propose_task(p("T3", "tester")).unwrap();
+        s.add_dependency("T2", "T1").unwrap();
+        s.add_dependency("T3", "T2").unwrap();
+        s.add_dependency("T3", "T1").unwrap();
+        assert_eq!(s.get("T3").unwrap().depends_on, vec!["T2"]);
+    }
+
+    #[test]
+    fn add_dependency_prunes_existing_redundant_edge() {
+        let mut s = PlannerState::new();
+        s.propose_task(p("T1", "architect")).unwrap();
+        s.propose_task(p("T2", "implementer")).unwrap();
+        s.propose_task(p("T3", "tester")).unwrap();
+        s.add_dependency("T2", "T1").unwrap();
+        s.add_dependency("T3", "T1").unwrap();
+        s.add_dependency("T3", "T2").unwrap();
+        assert_eq!(s.get("T3").unwrap().depends_on, vec!["T2"]);
+    }
+
+    #[test]
+    fn transitive_pruning_preserves_consumes_closure() {
+        let mut s = PlannerState::new();
+        let mut t1 = p("T1", "architect");
+        t1.produces_artifacts = vec![produces("api_spec", "api_spec")];
+        s.propose_task(t1).unwrap();
+        let mut t2 = p("T2", "implementer");
+        t2.depends_on = vec!["T1".into()];
+        s.propose_task(t2).unwrap();
+        let mut t3 = p("T3", "implementer");
+        t3.depends_on = vec!["T1".into(), "T2".into()];
+        t3.consumes_artifacts = vec!["T1.api_spec".into()];
+        s.propose_task(t3).unwrap();
+        assert_eq!(s.get("T3").unwrap().depends_on, vec!["T2"]);
+        assert!(s.validate_plan().is_empty());
     }
 
     #[test]

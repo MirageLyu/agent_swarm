@@ -21,7 +21,7 @@
 
 **US-03**：作为开发者，我希望系统提供一组**预定义角色**（Architect、Implementer、Tester 等），每个角色有默认的 prompt、工具集、技能与验收方式，不同角色在 DAG UI 上有清晰的视觉区分。
 
-**US-04**：作为开发者，我希望 Miragenty 兼容 **Cursor / Claude Code / Codex 的 SKILL.md 开放标准**，我已有的 skill 包零迁移可用。
+**US-04**：作为开发者，我希望 AgentSwarm 兼容 **Cursor / Claude Code / Codex 的 SKILL.md 开放标准**，我已有的 skill 包零迁移可用。
 
 **US-05**：作为开发者，我希望下游 Task 启动时，工作区已经包含上游所有 Task 的产出（**增量 worktree**），而不是从空 main 起步——这样多 Agent 协作才有意义。
 
@@ -50,7 +50,7 @@
 ### IR-03: 高层验收标准
 
 1. Planner 生成的 DAG 中，每个 Task 包含 `role / additional_skills / expected_output / file_scope_hints / produces_artifacts / consumes_artifacts` 字段
-2. 用户可往 `~/.cursor/skills/`、`~/.claude/skills/`、`~/.miragenty/skills/` 任一目录放置 SKILL.md，Miragenty 自动发现并供 Planner 选用
+2. 用户可往 `~/.cursor/skills/`、`~/.claude/skills/`、`~/.agent_swarm/skills/` 任一目录放置 SKILL.md，AgentSwarm 自动发现并供 Planner 选用
 3. DAG 可视化中，节点显示 role 标识（颜色/图标），边上显示 artifact 摘要 tooltip
 4. 下游 Task 启动时，worktree 已合入所有直接父 Task 的分支
 5. 兄弟 Task 修改同一文件时，三层合并策略按降级顺序工作；LLM 解冲突结果通过 build 校验，失败则回退到启发式
@@ -130,15 +130,15 @@ Skill (SKILL.md 开放标准)
 **目录扫描顺序**（前者覆盖后者，同名 skill 高优先级生效）：
 
 ```text
-1. <repo>/.miragenty/skills/    ← 项目级，Miragenty 主目录
+1. <repo>/.agent_swarm/skills/    ← 项目级，AgentSwarm 主目录
 2. <repo>/.cursor/skills/       ← 项目级，兼容 Cursor
 3. <repo>/.claude/skills/       ← 项目级，兼容 Claude Code
 4. <repo>/.codex/skills/        ← 项目级，兼容 Codex
 5. <repo>/.agents/skills/       ← 项目级，兼容 OpenClaw
-6. ~/.miragenty/skills/         ← 用户级
+6. ~/.agent_swarm/skills/         ← 用户级
 7. ~/.cursor/skills/            ← 用户级
 8. ~/.claude/skills/            ← 用户级
-9. <bundled built-in skills>    ← Miragenty 内置（应用资源目录）
+9. <bundled built-in skills>    ← AgentSwarm 内置（应用资源目录）
 ```
 
 **SKILL.md 结构**：
@@ -260,7 +260,7 @@ Mission Creation 弹窗
   ├─ ① title + description
   ├─ ② repo_origin: ◯ from-scratch  ◯ from-existing  (必选, FR-18)
   └─ ③ repo_path:
-       ├─ from-scratch  → 显示「将自动创建 ~/miragenty-workspaces/<slug>-<id>/」
+       ├─ from-scratch  → 显示「将自动创建 ~/agent_swarm-workspaces/<slug>-<id>/」
        └─ from-existing → 选择目录按钮
   │
   ▼
@@ -474,7 +474,7 @@ pub struct PlannerTask {
 - **FR-06.1**: 完全重写 `PLANNER_SYSTEM_PROMPT`，结构如下：
 
   **§ 角色与目标**
-  > 你是 Miragenty 的 Mission Planner Agent。你的目标是把用户的需求拆解成一个可执行的 Task DAG。
+  > 你是 AgentSwarm 的 Mission Planner Agent。你的目标是把用户的需求拆解成一个可执行的 Task DAG。
 
   **§ 工作流程**
   1. **Scout（探索）**：用 `detect_tech_stack` / `list_directory` / `read_file` / `search_code` 充分了解目标仓库
@@ -696,7 +696,7 @@ pub struct PlannerTask {
   - **Origin 单选**：「从已有项目开始」 / 「从零开始新项目」
   - **Path 区域**（根据 origin 显示）：
     - `from_existing` → 「选择目录」按钮（Tauri `dialog.open(directory)`）+ 路径展示 + 校验：必须存在、必须是 git repo（缺则提示「初始化 git？」）
-    - `from_scratch` → 自动生成预览 `~/miragenty-workspaces/<title-slug>-<short-id>/`（只读展示，复用 `get_default_workspace_path` 命令）
+    - `from_scratch` → 自动生成预览 `~/agent_swarm-workspaces/<title-slug>-<short-id>/`（只读展示，复用 `get_default_workspace_path` 命令）
 - **FR-18.4**: `create_mission` command 接受 `{ title, description, repo_origin, repo_path }`：
   - `from_existing` 路径不存在或非 git repo → 拒绝创建
   - `from_scratch` → 自动 `mkdir -p` + `git init` + 创建初始空提交（避免后续 worktree 操作失败）

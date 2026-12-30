@@ -24,6 +24,7 @@ import { DeliveryWorkspace } from "../components/mission/DeliveryWorkspace";
 import { DefectPanel } from "../components/mission/DefectPanel";
 import { ReworkRequestDialog } from "../components/mission/ReworkRequestDialog";
 import { onMissionDelivered } from "../ipc/events";
+import { ApiKeyBanner } from "../components/onboarding/ApiKeyBanner";
 import { Button } from "../components/ui";
 import { useRetryableFlow } from "../hooks/useRetryableFlow";
 import { useTaskCosts } from "../hooks/useTaskCosts";
@@ -819,41 +820,6 @@ export function MissionsView() {
         // 由 `rework-wave-spawned` 事件带来。
         onSubmitted={() => reloadRework()}
       />
-    </div>
-  );
-}
-
-/**
- * MVP onboarding banner：当用户尚未配置 API key 时，在 MissionsView 顶部显眼提示。
- * - apiKeyConfigured=null（启动时还没探测）→ 不显示，避免闪烁
- * - apiKeyConfigured=true → 不显示
- * - apiKeyConfigured=false → 显示，附 "Open Settings" 按钮一键跳转
- *
- * 设计取舍：不做模态弹窗，因为用户可能想先浏览 demo mission；
- * banner 比 modal 干扰小，且 plan/start 会被 backend 自然拒绝（有错误反馈）。
- */
-function ApiKeyBanner() {
-  const { t } = useTranslation("mission");
-  const apiKeyConfigured = useUiStore((s) => s.apiKeyConfigured);
-  const setActiveView = useUiStore((s) => s.setActiveView);
-
-  if (apiKeyConfigured !== false) {
-    return null;
-  }
-
-  return (
-    <div className={styles.onboardingBanner}>
-      <div className={styles.onboardingText}>
-        <strong>{t("apiKeyBannerTitle")}</strong>
-        <span> {t("apiKeyBannerBody")}</span>
-      </div>
-      <Button
-        variant="primary"
-        size="sm"
-        onClick={() => setActiveView("settings")}
-      >
-        {t("apiKeyBannerCta")}
-      </Button>
     </div>
   );
 }

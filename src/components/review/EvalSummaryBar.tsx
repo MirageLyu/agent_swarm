@@ -15,7 +15,7 @@ export function EvalSummaryBar({ result, evaluating, onTrigger, canTrigger }: Ev
 
   if (evaluating) {
     return (
-      <div className={styles.bar}>
+      <div className={styles.bar} data-component="EvalSummaryBar">
         <div className={styles.left}>
           <span className={styles.label}>{t("eval.label")}</span>
           <span className={styles.spinner} />
@@ -27,7 +27,7 @@ export function EvalSummaryBar({ result, evaluating, onTrigger, canTrigger }: Ev
 
   if (!result && canTrigger) {
     return (
-      <div className={styles.bar}>
+      <div className={styles.bar} data-component="EvalSummaryBar">
         <div className={styles.left}>
           <span className={styles.label}>{t("eval.label")}</span>
           <span className={styles.noResult}>{t("eval.noResult")}</span>
@@ -44,7 +44,7 @@ export function EvalSummaryBar({ result, evaluating, onTrigger, canTrigger }: Ev
   if (!result) return null;
 
   return (
-    <div className={styles.bar}>
+    <div className={styles.bar} data-component="EvalSummaryBar">
       <div className={styles.left}>
         <span className={styles.label}>{t("eval.label")}</span>
         <FileScore score={result.overall_score} />

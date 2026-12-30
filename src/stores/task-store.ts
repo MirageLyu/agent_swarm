@@ -31,6 +31,9 @@ export interface PlannerStreamSnapshot {
   collapsed: boolean;
 }
 
+/// planner raw token 流展示缓冲上限（字符，保留尾部）。
+const PLANNER_STREAM_TEXT_MAX = 32 * 1024;
+
 const EMPTY_PLANNER_STREAM: PlannerStreamSnapshot = {
   visible: false,
   text: "",
@@ -152,13 +155,20 @@ export const useTaskStore = create<MissionState>((set) => ({
 
   setLivePlannerSessionId: (id) => set({ livePlannerSessionId: id }),
   setPlannerStream: (next) =>
-    set((s) => ({
-      plannerStream:
+    set((s) => {
+      const resolved =
         typeof next === "function"
           ? (next as (p: PlannerStreamSnapshot) => PlannerStreamSnapshot)(
               s.plannerStream,
             )
-          : next,
-    })),
+          : next;
+      // planner 的 raw thinking 流只用于展示，保留尾部即可；无上限拼接+整段
+      // 渲染会让 WebContent 内存失控（白屏）。
+      const text =
+        resolved.text.length > PLANNER_STREAM_TEXT_MAX
+          ? resolved.text.slice(resolved.text.length - PLANNER_STREAM_TEXT_MAX)
+          : resolved.text;
+      return { plannerStream: text === resolved.text ? resolved : { ...resolved, text } };
+    }),
   resetPlannerStream: () => set({ plannerStream: EMPTY_PLANNER_STREAM }),
 }));

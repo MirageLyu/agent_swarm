@@ -1,11 +1,11 @@
 use anyhow::{anyhow, Context, Result};
-use miragenty_lib::agent::approval::ApprovalCoordinator;
-use miragenty_lib::benchmark::{
+use agent_swarm_lib::agent::approval::ApprovalCoordinator;
+use agent_swarm_lib::benchmark::{
     export_summary_csv, export_summary_json, export_summary_markdown, import_and_run_benchmark,
     BenchmarkRunConfig,
 };
-use miragenty_lib::commands::{AppConfig, ConfigManager};
-use miragenty_lib::db::Database;
+use agent_swarm_lib::commands::{AppConfig, ConfigManager};
+use agent_swarm_lib::db::Database;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 

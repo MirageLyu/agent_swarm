@@ -10,6 +10,7 @@ use crate::agent::belief_state::{
     default_slot_definitions, ConversationPhase, PreflightBeliefState, SlotStatus,
 };
 use crate::agent::engine::compute_escalated_cap;
+use crate::dag::reduce_transitive_dependencies;
 use crate::agent::preflight_perf::{elapsed_ms_since, PreflightLlmTiming};
 use crate::llm::{
     stream_chat_with_idle_guard_full, CacheControl, ContentBlock, LlmProvider, LlmRequest, Message,
@@ -23,7 +24,7 @@ use crate::llm::{
 
 /// Static prefix: role definition + dialogue strategy + tool usage + output format.
 /// MUST remain byte-stable within a session for FM-10.4 caching.
-const STATIC_PREFIX: &str = r#"你是 Miragenty 的 Pre-flight Planner Agent，负责通过多轮对话澄清需求，构建 Mission Contract（Scope / Constraints / Exclusions / Assumptions）。
+const STATIC_PREFIX: &str = r#"你是 AgentSwarm 的 Pre-flight Planner Agent，负责通过多轮对话澄清需求，构建 Mission Contract（Scope / Constraints / Exclusions / Assumptions）。
 
 # 对话策略
 - 每轮聚焦 1 个维度，使用 present_choices 工具提供结构化选项
@@ -883,7 +884,7 @@ pub enum PlannerError {
 pub fn parse_and_validate(json_str: &str) -> Result<PlannerOutput, PlannerError> {
     let json_str = extract_json(json_str);
 
-    let output: PlannerOutput =
+    let mut output: PlannerOutput =
         serde_json::from_str(json_str).map_err(|e| PlannerError::JsonParseError(e.to_string()))?;
 
     if output.mission_title.trim().is_empty() {
@@ -891,6 +892,9 @@ pub fn parse_and_validate(json_str: &str) -> Result<PlannerOutput, PlannerError>
     }
 
     validate_task_graph(&output.tasks)?;
+    // Keep the persisted graph minimal: drop transitive-redundant edges so
+    // the DAG UI and downstream merge/scheduling logic never see them.
+    reduce_transitive_dependencies(&mut output.tasks);
 
     Ok(output)
 }
@@ -2005,7 +2009,25 @@ mod tests {
             ]
         }"#;
         let result = parse_and_validate(json).unwrap();
-        assert_eq!(result.tasks[2].depends_on, vec!["T1", "T2"]);
+        // T1 is transitively implied by T2 -> T1 and is pruned on parse.
+        assert_eq!(result.tasks[2].depends_on, vec!["T2"]);
+    }
+
+    #[test]
+    fn ut01_2b_parse_prunes_transitive_redundant_edges() {
+        let json = r#"{
+            "mission_title": "Chain",
+            "tasks": [
+                {"id": "T1", "title": "A", "description": "d", "complexity": "low", "depends_on": []},
+                {"id": "T2", "title": "B", "description": "d", "complexity": "low", "depends_on": ["T1"]},
+                {"id": "T3", "title": "C", "description": "d", "complexity": "low", "depends_on": ["T1", "T2"]},
+                {"id": "T4", "title": "D", "description": "d", "complexity": "low", "depends_on": ["T1", "T2", "T3"]}
+            ]
+        }"#;
+        let result = parse_and_validate(json).unwrap();
+        assert_eq!(result.tasks[1].depends_on, vec!["T1"]);
+        assert_eq!(result.tasks[2].depends_on, vec!["T2"]);
+        assert_eq!(result.tasks[3].depends_on, vec!["T3"]);
     }
 
     #[test]

@@ -108,7 +108,7 @@ fn default_evidence_root(workspace_root: &std::path::Path) -> PathBuf {
     workspace_root
         .parent()
         .unwrap_or(workspace_root)
-        .join(".miragenty-evidence")
+        .join(".agent_swarm-evidence")
         .join(workspace_name)
 }
 
@@ -1067,9 +1067,9 @@ impl ToolExecutor {
         }
         if !explicit_path && !matches!(self.path_scope(&search_path), PathScope::Evidence) {
             args.push("--glob".into());
-            args.push("!.miragenty-evidence/**".into());
+            args.push("!.agent_swarm-evidence/**".into());
             args.push("--glob".into());
-            args.push("!.miragenty/tool-results/**".into());
+            args.push("!.agent_swarm/tool-results/**".into());
             if let Some(workspace_name) = self
                 .workspace_root
                 .file_name()
@@ -1107,6 +1107,10 @@ impl ToolExecutor {
         let mut child = match Command::new(&rg_command.path)
             .args(&args)
             .current_dir(&search_path)
+            // If stdin is not a tty (tests, bundled app, IDE-spawned process),
+            // rg treats it as piped input and ignores the workspace. Always
+            // detach stdin so the directory search is deterministic.
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -2076,7 +2080,7 @@ fn is_internal_evidence_or_persisted_path(
     }
     if normalized.components().any(|component| {
         let name = component.as_os_str().to_string_lossy();
-        name == ".miragenty-evidence" || name == "tool-results"
+        name == ".agent_swarm-evidence" || name == "tool-results"
     }) {
         return true;
     }
@@ -4365,9 +4369,9 @@ mod tests {
     async fn default_search_glob_and_list_skip_internal_evidence_dirs() {
         let (dir, exec) = setup();
         fs::write(dir.path().join("visible.txt"), "needle\n").unwrap();
-        fs::create_dir_all(dir.path().join(".miragenty-evidence/run/step")).unwrap();
+        fs::create_dir_all(dir.path().join(".agent_swarm-evidence/run/step")).unwrap();
         fs::write(
-            dir.path().join(".miragenty-evidence/run/step/stdout.txt"),
+            dir.path().join(".agent_swarm-evidence/run/step/stdout.txt"),
             "needle hidden\n",
         )
         .unwrap();
@@ -4382,7 +4386,7 @@ mod tests {
             grep.content
         );
         assert!(
-            !grep.content.contains(".miragenty-evidence"),
+            !grep.content.contains(".agent_swarm-evidence"),
             "got:\n{}",
             grep.content
         );
@@ -4397,7 +4401,7 @@ mod tests {
             glob.content
         );
         assert!(
-            !glob.content.contains(".miragenty-evidence"),
+            !glob.content.contains(".agent_swarm-evidence"),
             "got:\n{}",
             glob.content
         );
@@ -4407,7 +4411,7 @@ mod tests {
             .await;
         assert!(!list.is_error, "got: {}", list.content);
         assert!(
-            !list.content.contains(".miragenty-evidence"),
+            !list.content.contains(".agent_swarm-evidence"),
             "got:\n{}",
             list.content
         );

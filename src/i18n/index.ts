@@ -1,5 +1,5 @@
 /**
- * Miragenty i18n 子系统。
+ * AgentSwarm i18n 子系统。
  *
  * # 设计要点
  *
@@ -57,7 +57,7 @@ export const SUPPORTED_LANGUAGES = [
 
 export type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number]["code"];
 
-export const DEFAULT_LANGUAGE: SupportedLanguage = "en-US";
+export const DEFAULT_LANGUAGE: SupportedLanguage = "zh-CN";
 
 /**
  * Namespace 列表。新增 namespace 时同时更新两个 locale json 和这里。
@@ -66,6 +66,7 @@ export const DEFAULT_LANGUAGE: SupportedLanguage = "en-US";
 export const NAMESPACES = [
   "common",
   "nav",
+  "thread",
   "settings",
   "mission",
   "workspace",

@@ -25,7 +25,7 @@ export function DeleteConfirmDialog({
     <Dialog.Root open={open} onOpenChange={(v) => !v && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className={styles.overlay} />
-        <Dialog.Content className={styles.content}>
+        <Dialog.Content className={styles.content} data-component="DeleteConfirmDialog">
           <Dialog.Title className={styles.title}>{t("deleteConfirmTitle")}</Dialog.Title>
           <Dialog.Description className={styles.description}>
             <Trans

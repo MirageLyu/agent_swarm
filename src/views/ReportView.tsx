@@ -200,7 +200,7 @@ export function ReportView() {
   // ── 渲染分支
   if (!missionId) {
     return (
-      <div className={styles.container}>
+      <div className={styles.container} data-component="ReportView">
         <Header
           title={t("title")}
           onClose={handleClose}
@@ -216,7 +216,7 @@ export function ReportView() {
 
   if (isLoading && !view) {
     return (
-      <div className={styles.container}>
+      <div className={styles.container} data-component="ReportView">
         <Header title={tc("loading")} subtitle={missionId} onClose={handleClose} />
         <div className={styles.statePanel}>
           <div className={styles.spinner} />
@@ -227,7 +227,7 @@ export function ReportView() {
 
   if (error && !view) {
     return (
-      <div className={styles.container}>
+      <div className={styles.container} data-component="ReportView">
         <Header title={t("title")} subtitle={missionId} onClose={handleClose} />
         <div className={styles.statePanel}>
           <h2 className={styles.stateTitle}>{t("loadError", { message: "" })}</h2>
@@ -242,7 +242,7 @@ export function ReportView() {
 
   if (!view) {
     return (
-      <div className={styles.container}>
+      <div className={styles.container} data-component="ReportView">
         <Header title={t("title")} subtitle={missionId} onClose={handleClose} />
         <div className={styles.statePanel}>
           <h2 className={styles.stateTitle}>{t("noReportTitle")}</h2>
@@ -265,7 +265,7 @@ export function ReportView() {
   const hasContract = r.contract !== null;
 
   return (
-    <div className={styles.container}>
+    <div className={styles.container} data-component="ReportView">
       <Header
         title={r.mission.title || t("title")}
         subtitle={`${r.mission.status} · ${t("subtitle", { time: view.generated_at })}`}

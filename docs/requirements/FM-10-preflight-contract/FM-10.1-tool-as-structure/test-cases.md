@@ -186,13 +186,13 @@ TMP
 1. **删除旧数据库**（触发迁移 010）
 
 ```bash
-rm -f ~/Library/Application\ Support/com.miragenty.app/miragenty.db
+rm -f ~/Library/Application\ Support/com.agentswarm.app/agent_swarm.db
 ```
 
 2. **启动应用**
 
 ```bash
-cd /Volumes/T7/Miragenty && pnpm tauri dev
+cd /Volumes/T7/AgentSwarm && pnpm tauri dev
 ```
 
 3. **确认 Settings 中 API Key 已配置**（DashScope qwen3.5-plus）
@@ -227,7 +227,7 @@ cd /Volumes/T7/Miragenty && pnpm tauri dev
 | 3 | — | ✅ 后端日志出现 `tool_names` 中包含 `add_contract_item` |
 | 4 | — | ✅ 右侧 ContractPanel 实时出现新条目（无需手动刷新） |
 | 5 | — | ✅ 新条目出现在对应区块（scope/constraints/...） |
-| 6 | 查 DB 验证 | `sqlite3 ~/Library/Application\ Support/com.miragenty.app/miragenty.db "SELECT id, section, text, source FROM contract_items ORDER BY created_at DESC LIMIT 5"` → source 列为 `agent` |
+| 6 | 查 DB 验证 | `sqlite3 ~/Library/Application\ Support/com.agentswarm.app/agent_swarm.db "SELECT id, section, text, source FROM contract_items ORDER BY created_at DESC LIMIT 5"` → source 列为 `agent` |
 
 ---
 
@@ -324,7 +324,7 @@ cd /Volumes/T7/Miragenty && pnpm tauri dev
 ## DB 查询速查
 
 ```bash
-DB=~/Library/Application\ Support/com.miragenty.app/miragenty.db
+DB=~/Library/Application\ Support/com.agentswarm.app/agent_swarm.db
 
 # 查看 belief_state
 sqlite3 "$DB" "SELECT id, convergence_score, phase, belief_state FROM preflight_sessions ORDER BY updated_at DESC LIMIT 1"

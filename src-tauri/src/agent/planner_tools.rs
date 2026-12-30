@@ -134,7 +134,7 @@ pub fn planner_tool_definitions() -> Vec<ToolDefinition> {
                     "complexity":      { "type": "string", "enum": ["low", "medium", "high"], "description": "Default 'medium'." },
                     "expected_output": { "type": "string", "description": "Acceptance contract: what concrete artifact / behavior must be produced." },
                     "role":            { "type": "string", "description": "Role id (must come from list_roles)." },
-                    "depends_on":      { "type": "array", "items": { "type": "string" }, "description": "Optional list of upstream task ids." },
+                    "depends_on":      { "type": "array", "items": { "type": "string" }, "description": "Optional list of direct upstream task ids. Do not list transitive ancestors; redundant edges are pruned automatically." },
                     "additional_skills": {
                         "type": "array",
                         "items": { "type": "string" },
@@ -174,8 +174,10 @@ pub fn planner_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "add_dependency".into(),
             description:
-                "Declare that `task_id` depends on `depends_on`. Both ids must already exist in \
-                the plan. Cycles are rejected. Idempotent: re-adding an existing edge succeeds."
+                "Declare that `task_id` directly depends on `depends_on`. Both ids must already \
+                exist in the plan. Cycles are rejected. Idempotent: re-adding an existing or \
+                transitively implied edge succeeds without duplicating it, and transitively \
+                redundant edges are pruned automatically."
                     .into(),
             input_schema: json!({
                 "type": "object",

@@ -11,7 +11,6 @@ interface ReviewFilterBarProps {
   reviewStatuses: Record<string, ReviewAction | null>;
   totalFiles: number;
   onApproveAll: () => void;
-  onMergeAll: () => void;
 }
 
 export function ReviewFilterBar({
@@ -21,7 +20,6 @@ export function ReviewFilterBar({
   reviewStatuses,
   totalFiles,
   onApproveAll,
-  onMergeAll,
 }: ReviewFilterBarProps) {
   const { t } = useTranslation("review");
   const allCount = agents.length;
@@ -37,7 +35,7 @@ export function ReviewFilterBar({
   ];
 
   return (
-    <div className={styles.bar}>
+    <div className={styles.bar} data-component="ReviewFilterBar">
       <div className={styles.tabs}>
         {tabs.map((tab) => (
           <button
@@ -68,13 +66,6 @@ export function ReviewFilterBar({
           type="button"
         >
           {t("filter.approveAll")}
-        </button>
-        <button
-          className={styles.mergeBtn}
-          onClick={onMergeAll}
-          type="button"
-        >
-          {t("filter.mergeAll")}
         </button>
       </div>
     </div>

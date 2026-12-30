@@ -1,10 +1,10 @@
 ---
-description: Apple-native macOS design language for Miragenty. Apply when building or styling any UI in src/ or design/ — fonts, spacing, color, shadows, blur all follow this spec.
+description: Apple-native macOS design language for AgentSwarm. Apply when building or styling any UI in src/ or design/ — fonts, spacing, color, shadows, blur all follow this spec.
 globs: src/**/*.{tsx,css},src/**/*.module.css,design/**/*.{html,css,js,tsx,jsx,ts,svelte,vue}
 alwaysApply: false
 ---
 
-# Apple macOS Design Language — Miragenty
+# Apple macOS Design Language — AgentSwarm
 
 Build interfaces that feel like they belong on the user's Mac. Every pixel should say "Apple built this."
 

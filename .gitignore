@@ -23,6 +23,8 @@ src-tauri/gen/
 # Test
 coverage/
 .claude/worktrees/
+test-results/
+playwright-report/
 
 # Vendored tool binaries staged during build
 src-tauri/vendor/rg/bin/

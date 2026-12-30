@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { DeliveryWorkspace } from "./DeliveryWorkspace";
 import { commands, type MissionDeliveryView } from "../../ipc/commands";
+import { useApprovalStore } from "../../stores/approval-store";
 
 vi.mock("../../ipc/commands", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../ipc/commands")>();
@@ -13,6 +14,7 @@ vi.mock("../../ipc/commands", async (importOriginal) => {
       getMissionDelivery: vi.fn(),
       generateMissionDelivery: vi.fn(),
       listChatMessages: vi.fn().mockResolvedValue([]),
+      listPendingApprovals: vi.fn().mockResolvedValue([]),
     },
   };
 });
@@ -20,6 +22,9 @@ vi.mock("../../ipc/commands", async (importOriginal) => {
 vi.mock("../../ipc/events", () => ({
   onChatStream: vi.fn().mockResolvedValue(() => {}),
   onFollowupProposed: vi.fn().mockResolvedValue(() => {}),
+  onFollowupResolved: vi.fn().mockResolvedValue(() => {}),
+  onApprovalRequested: vi.fn().mockResolvedValue(() => {}),
+  onApprovalResolved: vi.fn().mockResolvedValue(() => {}),
 }));
 
 const mockCommands = vi.mocked(commands);
@@ -42,7 +47,7 @@ function deliveryView(overrides: Partial<MissionDeliveryView["snapshot"]> = {}):
         source: "artifact",
         title: "Feature package",
         summary: "Ready-to-use release package.",
-        file_paths: ["/tmp/miragenty/releases/mission-1.zip"],
+        file_paths: ["/tmp/agent_swarm/releases/mission-1.zip"],
         confidence: "medium",
       },
       {
@@ -86,7 +91,9 @@ function deliveryView(overrides: Partial<MissionDeliveryView["snapshot"]> = {}):
 describe("DeliveryWorkspace", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useApprovalStore.getState().reset();
     mockCommands.listChatMessages.mockResolvedValue([]);
+    mockCommands.listPendingApprovals.mockResolvedValue([]);
   });
 
   it("renders a persisted delivery snapshot with the primary deliverable path and follow-up chat", async () => {
@@ -95,7 +102,7 @@ describe("DeliveryWorkspace", () => {
     render(<DeliveryWorkspace missionId="mission-1" missionStatus="completed" />);
 
     expect(await screen.findByText("Delivery Workspace")).toBeInTheDocument();
-    expect(screen.getByText("/tmp/miragenty/releases/mission-1.zip")).toBeInTheDocument();
+    expect(screen.getByText("/tmp/agent_swarm/releases/mission-1.zip")).toBeInTheDocument();
     expect(screen.getByText("Follow-up Chat")).toBeInTheDocument();
     expect(mockCommands.generateMissionDelivery).not.toHaveBeenCalled();
   });

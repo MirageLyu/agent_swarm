@@ -225,6 +225,7 @@ export function PlannerLoopPanel({
   if (!floating) {
     return (
       <div
+        data-component="PlannerLoopPanel"
         style={{
           border: "1px solid var(--color-border)",
           borderRadius: 8,
@@ -258,7 +259,12 @@ export function PlannerLoopPanel({
     : styles.floating;
 
   return createPortal(
-    <div className={containerClass} role="status" aria-live="polite">
+    <div
+      className={containerClass}
+      role="status"
+      aria-live="polite"
+      data-component="PlannerLoopPanel"
+    >
       <div className={styles.floatingHeader}>
         <div className={styles.floatingTitle}>
           {resolvedLabel}

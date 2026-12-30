@@ -211,7 +211,7 @@ pub fn apply_resolved_merge(
     let tree = repo.find_tree(tree_oid)?;
     let sig = repo
         .signature()
-        .or_else(|_| git2::Signature::now("Miragenty", "miragenty@localhost"))?;
+        .or_else(|_| git2::Signature::now("AgentSwarm", "agent_swarm@localhost"))?;
 
     let new_oid = repo.commit(
         None,
@@ -300,6 +300,8 @@ mod tests {
 
     fn init_repo(dir: &PathBuf) -> Repository {
         let repo = Repository::init(dir).unwrap();
+        // Deterministic branch name regardless of global init.defaultBranch.
+        repo.set_head("refs/heads/main").unwrap();
         let sig = git2::Signature::now("Test", "test@test.local").unwrap();
         let tree_id = {
             let mut index = repo.index().unwrap();
@@ -310,7 +312,6 @@ mod tests {
             repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
                 .unwrap();
         }
-        repo.set_head("refs/heads/main").unwrap();
         repo
     }
 

@@ -150,7 +150,7 @@ pub fn open_in_terminal(path: String) -> Result<(), String> {
 /// 打开日志目录（系统 Finder/Explorer）。
 ///
 /// 调试场景核心入口：用户报告"agent 卡住"时，让他们一键打开日志文件夹，
-/// 把最新一份 `miragenty.log.YYYY-MM-DD` 文件发给我们就能直接定位。
+/// 把最新一份 `agent_swarm.log.YYYY-MM-DD` 文件发给我们就能直接定位。
 ///
 /// 路径与 `lib.rs::init_logging` 单源对齐：`<app_data_dir>/logs/`。
 #[tauri::command]
@@ -365,7 +365,7 @@ pub fn export_diagnostics(
     let logs_dir = data_dir.join("logs");
 
     let mut buf = String::with_capacity(64 * 1024);
-    buf.push_str("# Miragenty Diagnostic Bundle\n\n");
+    buf.push_str("# CodeAgentCLI Desktop Diagnostic Bundle\n\n");
     buf.push_str(&format!("Generated: {}\n", chrono::Utc::now().to_rfc3339()));
     buf.push_str(&format!("App version: {}\n", env!("CARGO_PKG_VERSION")));
     buf.push_str(&format!(
@@ -466,7 +466,7 @@ pub fn export_diagnostics(
 }
 
 /// 读取 logs_dir 下最新 1-2 个滚动文件的最后 N 行。
-/// 按文件名字典序倒序（rolling daily 文件名是 `miragenty.log.YYYY-MM-DD`）。
+/// 按文件名字典序倒序（rolling daily 文件名是 `agent_swarm.log.YYYY-MM-DD`）。
 fn collect_recent_log_lines(
     logs_dir: &Path,
     tail_lines: usize,
@@ -476,7 +476,7 @@ fn collect_recent_log_lines(
     }
     let mut files: Vec<_> = std::fs::read_dir(logs_dir)?
         .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().starts_with("miragenty.log"))
+        .filter(|e| e.file_name().to_string_lossy().starts_with("agent_swarm.log"))
         .collect();
     files.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
 
@@ -549,7 +549,7 @@ mod tests {
 
     #[test]
     fn collect_recent_log_lines_handles_missing_dir() {
-        let p = Path::new("/tmp/miragenty_definitely_not_a_dir_xyz");
+        let p = Path::new("/tmp/agent_swarm_definitely_not_a_dir_xyz");
         let (lines, files) = collect_recent_log_lines(p, 100).unwrap();
         assert!(lines.is_empty());
         assert_eq!(files, 0);
@@ -558,18 +558,18 @@ mod tests {
     #[test]
     fn collect_recent_log_lines_reads_tail() {
         let tmp = std::env::temp_dir().join(format!(
-            "miragenty_test_logs_{}",
+            "agent_swarm_test_logs_{}",
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&tmp).unwrap();
 
         // 写两个文件，模拟 rolling
         std::fs::write(
-            tmp.join("miragenty.log.2026-04-28"),
+            tmp.join("agent_swarm.log.2026-04-28"),
             "line1\nline2\nline3\n",
         )
         .unwrap();
-        std::fs::write(tmp.join("miragenty.log.2026-04-29"), "todayA\ntodayB\n").unwrap();
+        std::fs::write(tmp.join("agent_swarm.log.2026-04-29"), "todayA\ntodayB\n").unwrap();
 
         // 取最近 3 行：应该是 today 文件的全部 + yesterday 的最后一行
         let (lines, files) = collect_recent_log_lines(&tmp, 3).unwrap();

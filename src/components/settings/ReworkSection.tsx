@@ -18,6 +18,7 @@ import { useTranslation } from "react-i18next";
 import { commands } from "../../ipc";
 import type { ExplorationCacheStats } from "../../ipc/commands";
 import { useTaskStore } from "../../stores/task-store";
+import { HintTooltip } from "../ui";
 import styles from "./LanguageSection.module.css";
 
 /** 数字输入的 clamp 范围，与后端 config.rs 的 clamp 保持一致。 */
@@ -27,7 +28,7 @@ const ITERATION_RANGE = { min: 1, max: 10 };
 const numberInputStyle: React.CSSProperties = {
   width: "88px",
   padding: "var(--space-2) var(--space-3)",
-  background: "var(--color-surface-2)",
+  background: "var(--color-bg-secondary)",
   border: "1px solid var(--color-border)",
   borderRadius: "var(--radius-md)",
   color: "var(--color-text-primary)",
@@ -173,12 +174,17 @@ export function ReworkSection() {
   );
 
   return (
-    <div className={styles.section}>
-      <h3 className={styles.title}>{t("reworkHeader")}</h3>
-      <p className={styles.intro}>{t("reworkIntro")}</p>
+    <div className={styles.section} data-component="ReworkSection">
+      <div className={styles.titleRow}>
+        <h3 className={styles.title}>{t("reworkHeader")}</h3>
+        <HintTooltip text={t("reworkIntro")} ariaLabel={t("reworkIntro")} />
+      </div>
 
       <div className={styles.field}>
-        <label className={styles.label}>{t("reworkEnabledLabel")}</label>
+        <div className={styles.labelRow}>
+          <label className={styles.label}>{t("reworkEnabledLabel")}</label>
+          <HintTooltip text={t("reworkEnabledHint")} ariaLabel={t("reworkEnabledHint")} />
+        </div>
         {segment(
           enabled,
           () => void toggle("enable_rework_loop", false, setEnabled),
@@ -186,13 +192,13 @@ export function ReworkSection() {
           t("reworkEnabledOff"),
           t("reworkEnabledOn"),
         )}
-        <p className={styles.intro} style={{ marginTop: "var(--space-2)" }}>
-          {t("reworkEnabledHint")}
-        </p>
       </div>
 
       <div className={styles.field}>
-        <label className={styles.label}>{t("maxWavesLabel")}</label>
+        <div className={styles.labelRow}>
+          <label className={styles.label}>{t("maxWavesLabel")}</label>
+          <HintTooltip text={t("maxWavesHint")} ariaLabel={t("maxWavesHint")} />
+        </div>
         <input
           type="number"
           min={WAVE_RANGE.min}
@@ -205,13 +211,13 @@ export function ReworkSection() {
           disabled={enabled === null}
           style={numberInputStyle}
         />
-        <p className={styles.intro} style={{ marginTop: "var(--space-2)" }}>
-          {t("maxWavesHint")}
-        </p>
       </div>
 
       <div className={styles.field}>
-        <label className={styles.label}>{t("maxIterationsLabel")}</label>
+        <div className={styles.labelRow}>
+          <label className={styles.label}>{t("maxIterationsLabel")}</label>
+          <HintTooltip text={t("maxIterationsHint")} ariaLabel={t("maxIterationsHint")} />
+        </div>
         <input
           type="number"
           min={ITERATION_RANGE.min}
@@ -229,13 +235,13 @@ export function ReworkSection() {
           disabled={enabled === null}
           style={numberInputStyle}
         />
-        <p className={styles.intro} style={{ marginTop: "var(--space-2)" }}>
-          {t("maxIterationsHint")}
-        </p>
       </div>
 
       <div className={styles.field}>
-        <label className={styles.label}>{t("autoEvaluatorLabel")}</label>
+        <div className={styles.labelRow}>
+          <label className={styles.label}>{t("autoEvaluatorLabel")}</label>
+          <HintTooltip text={t("autoEvaluatorHint")} ariaLabel={t("autoEvaluatorHint")} />
+        </div>
         {segment(
           autoEvaluator,
           () => void toggle("rework_auto_trigger_evaluator", false, setAutoEvaluator),
@@ -243,13 +249,13 @@ export function ReworkSection() {
           t("autoEvaluatorOff"),
           t("autoEvaluatorOn"),
         )}
-        <p className={styles.intro} style={{ marginTop: "var(--space-2)" }}>
-          {t("autoEvaluatorHint")}
-        </p>
       </div>
 
       <div className={styles.field}>
-        <label className={styles.label}>{t("explorationCacheLabel")}</label>
+        <div className={styles.labelRow}>
+          <label className={styles.label}>{t("explorationCacheLabel")}</label>
+          <HintTooltip text={t("explorationCacheHint")} ariaLabel={t("explorationCacheHint")} />
+        </div>
         {segment(
           cacheEnabled,
           () => void toggle("enable_exploration_cache", false, setCacheEnabled),
@@ -257,13 +263,12 @@ export function ReworkSection() {
           t("explorationCacheOff"),
           t("explorationCacheOn"),
         )}
-        <p className={styles.intro} style={{ marginTop: "var(--space-2)" }}>
-          {t("explorationCacheHint")}
-        </p>
       </div>
 
       <div className={styles.field}>
-        <label className={styles.label}>{t("cacheStatsLabel")}</label>
+        <div className={styles.labelRow}>
+          <label className={styles.label}>{t("cacheStatsLabel")}</label>
+        </div>
         {!selectedMissionId ? (
           <p className={styles.intro}>{t("cacheStatsNoMission")}</p>
         ) : (
@@ -278,16 +283,21 @@ export function ReworkSection() {
                 kb: Math.round((stats?.bytesSaved ?? 0) / 1024),
               })}
             </p>
-            <button
-              className={styles.option}
-              style={{ border: "1px solid var(--color-border)", borderRadius: "var(--radius-md)" }}
-              onClick={() => void handleClearCache()}
-              disabled={clearing || (stats?.totalEntries ?? 0) === 0}
-              type="button"
-              title={t("clearCacheHint")}
-            >
-              {clearing ? t("clearingCache") : t("clearCache")}
-            </button>
+            <div className={styles.labelRow}>
+              <button
+                className={styles.option}
+                style={{
+                  border: "1px solid var(--color-border)",
+                  borderRadius: "var(--radius-md)",
+                }}
+                onClick={() => void handleClearCache()}
+                disabled={clearing || (stats?.totalEntries ?? 0) === 0}
+                type="button"
+              >
+                {clearing ? t("clearingCache") : t("clearCache")}
+              </button>
+              <HintTooltip text={t("clearCacheHint")} ariaLabel={t("clearCacheHint")} />
+            </div>
           </>
         )}
       </div>

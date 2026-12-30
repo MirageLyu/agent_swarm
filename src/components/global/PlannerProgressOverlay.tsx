@@ -48,6 +48,7 @@ export function PlannerProgressOverlay() {
         className={styles.successCard}
         role="status"
         aria-live="polite"
+        data-component="PlannerSuccessCard"
       >
         <div className={styles.successHeader}>
           <span className={styles.successIcon} aria-hidden>✓</span>

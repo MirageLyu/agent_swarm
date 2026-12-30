@@ -193,7 +193,7 @@
 
 ### 可选场景（可选）
 
-- [ ] **TC-FR005-OPT-001**: Miragenty 特有诊断指标
+- [ ] **TC-FR005-OPT-001**: AgentSwarm 特有诊断指标
   - **前置条件**: trace 中存在 guardrail retry、recovery_attempt 或 read-only loop hint。
   - **测试步骤**:
     1. 运行 metric extractor。

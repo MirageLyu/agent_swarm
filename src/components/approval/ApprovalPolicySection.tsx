@@ -7,7 +7,7 @@
  */
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Button } from "../ui";
+import { Button, HintTooltip } from "../ui";
 import { commands, type ApprovalPolicy } from "../../ipc/commands";
 import styles from "./ApprovalPolicySection.module.css";
 
@@ -50,8 +50,7 @@ export function ApprovalPolicySection() {
         protected_paths: splitLines(protectedPaths),
         destructive_commands: splitLines(destructiveCmds),
         budget_warn_ratio: clampFloat(budgetWarn, 0, 1),
-        chat_commit_soft_lines:
-          parseInt(chatSoft, 10) || policy?.chat_commit_soft_lines || 0,
+        chat_commit_soft_lines: parseInt(chatSoft, 10) || policy?.chat_commit_soft_lines || 0,
       });
       apply(next);
       setMessage(ta("policySaved"));
@@ -66,12 +65,17 @@ export function ApprovalPolicySection() {
   const markDirty = () => setDirty(true);
 
   return (
-    <div className={styles.section}>
-      <h2 className={styles.sectionTitle}>{t("approvalPolicyHeader")}</h2>
-      <p className={styles.intro}>{t("approvalPolicyIntro")}</p>
+    <div className={styles.section} data-component="ApprovalPolicySection">
+      <div className={styles.titleRow}>
+        <h2 className={styles.sectionTitle}>{t("approvalPolicyHeader")}</h2>
+        <HintTooltip text={t("approvalPolicyIntro")} ariaLabel={t("approvalPolicyIntro")} />
+      </div>
 
       <div className={styles.field}>
-        <label className={styles.label}>{t("approvalTimeoutLabel")}</label>
+        <div className={styles.labelRow}>
+          <label className={styles.label}>{t("approvalTimeoutLabel")}</label>
+          <HintTooltip text={t("approvalTimeoutHint")} ariaLabel={t("approvalTimeoutHint")} />
+        </div>
         <input
           className={styles.input}
           type="number"
@@ -83,11 +87,13 @@ export function ApprovalPolicySection() {
           min={30}
           max={3600}
         />
-        <p className={styles.hint}>{t("approvalTimeoutHint")}</p>
       </div>
 
       <div className={styles.field}>
-        <label className={styles.label}>{t("protectedPathsLabel")}</label>
+        <div className={styles.labelRow}>
+          <label className={styles.label}>{t("protectedPathsLabel")}</label>
+          <HintTooltip text={t("protectedPathsHint")} ariaLabel={t("protectedPathsHint")} />
+        </div>
         <textarea
           className={styles.textarea}
           rows={6}
@@ -98,11 +104,16 @@ export function ApprovalPolicySection() {
           }}
           placeholder={"package.json\nsrc-tauri/tauri.conf.json\n.github/"}
         />
-        <p className={styles.hint}>{t("protectedPathsHint")}</p>
       </div>
 
       <div className={styles.field}>
-        <label className={styles.label}>{t("destructiveCommandsLabel")}</label>
+        <div className={styles.labelRow}>
+          <label className={styles.label}>{t("destructiveCommandsLabel")}</label>
+          <HintTooltip
+            text={t("destructiveCommandsHint")}
+            ariaLabel={t("destructiveCommandsHint")}
+          />
+        </div>
         <textarea
           className={styles.textarea}
           rows={5}
@@ -113,11 +124,13 @@ export function ApprovalPolicySection() {
           }}
           placeholder={"rm\ngit push\ngit reset"}
         />
-        <p className={styles.hint}>{t("destructiveCommandsHint")}</p>
       </div>
 
       <div className={styles.field}>
-        <label className={styles.label}>{t("budgetWarnRatioLabel")}</label>
+        <div className={styles.labelRow}>
+          <label className={styles.label}>{t("budgetWarnRatioLabel")}</label>
+          <HintTooltip text={t("budgetWarnRatioHint")} ariaLabel={t("budgetWarnRatioHint")} />
+        </div>
         <input
           className={styles.input}
           type="number"
@@ -130,11 +143,16 @@ export function ApprovalPolicySection() {
             markDirty();
           }}
         />
-        <p className={styles.hint}>{t("budgetWarnRatioHint")}</p>
       </div>
 
       <div className={styles.field}>
-        <label className={styles.label}>{t("chatCommitSoftLinesLabel")}</label>
+        <div className={styles.labelRow}>
+          <label className={styles.label}>{t("chatCommitSoftLinesLabel")}</label>
+          <HintTooltip
+            text={t("chatCommitSoftLinesHint")}
+            ariaLabel={t("chatCommitSoftLinesHint")}
+          />
+        </div>
         <input
           className={styles.input}
           type="number"
@@ -145,7 +163,6 @@ export function ApprovalPolicySection() {
             markDirty();
           }}
         />
-        <p className={styles.hint}>{t("chatCommitSoftLinesHint")}</p>
       </div>
 
       {dirty && (

@@ -15,7 +15,6 @@ function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
     return tauriInvoke<T>(cmd, args);
   } catch (err) {
-     
     console.warn(`[ipc] invoke("${cmd}") threw synchronously, IPC bridge unavailable`, err);
     return Promise.reject(err instanceof Error ? err : new Error(String(err)));
   }
@@ -308,7 +307,7 @@ export interface ConfigResponse {
   /** P1-2：true（默认）= 切换后保持 fallback；false = 下一 step 重试主模型 */
   agent_fallback_sticky: boolean;
   /**
-   * Single-Agent Uplift P2-1 Phase C：是否允许加载 workspace 的 `.miragenty/hooks.json`
+   * Single-Agent Uplift P2-1 Phase C：是否允许加载 workspace 的 `.agent_swarm/hooks.json`
    * 中定义的 CommandHook。默认 false。**RCE 风险**，仅在开发者明确审计 hook 后才打开。
    * 详见后端 AppConfig.allow_command_hooks 字段文档。
    */
@@ -349,6 +348,8 @@ export interface ConfigResponse {
    * 各自把同一个代码库重新摸一遍。默认 true。
    */
   enable_exploration_cache: boolean;
+  /** CodeAgentCLI 可执行文件路径覆盖；空 = 自动探测 */
+  codeagent_binary: string;
 }
 
 export interface SetApiKeyRequest {
@@ -391,6 +392,8 @@ export interface UpdateConfigRequest {
   rework_auto_trigger_evaluator?: boolean;
   /** 并行去重：共享探查缓存开关 */
   enable_exploration_cache?: boolean;
+  /** CodeAgentCLI binary path override (empty = auto-detect) */
+  codeagent_binary?: string;
 }
 
 export interface TestLlmConnectionRequest {
@@ -515,6 +518,12 @@ export interface AgentDiffResponse {
   agent_id: string;
   files: DiffFile[];
   review_status: ReviewAction | null;
+}
+
+export interface ProjectDiffResponse {
+  project_id: string;
+  repo_path: string;
+  files: DiffFile[];
 }
 
 export interface SubmitReviewActionRequest {
@@ -969,12 +978,7 @@ export interface ConfirmFollowupResponse {
 // ---------- FM-14: Approval Queue ----------
 
 export type ApprovalKind = "tool" | "fetch" | "escalation" | "budget" | "chat_commit";
-export type ApprovalStatus =
-  | "pending"
-  | "approved"
-  | "rejected"
-  | "expired"
-  | "cancelled";
+export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired" | "cancelled";
 
 /** 数据库行的前端镜像；payload/reason/context_summary 是字符串以保持透传。 */
 export interface ApprovalView {
@@ -1008,6 +1012,11 @@ export interface ResolveApprovalRequest {
 export interface ResolveApprovalResponse {
   delivered: boolean;
   final_status: ApprovalStatus;
+  /** Phase 4: escalation 审批时回传的 kind / mission / 新建子 mission 信息 */
+  kind?: string;
+  mission_id?: string;
+  child_mission_id?: string | null;
+  repo_path?: string | null;
 }
 
 export interface ResolveAllApprovalsRequest {
@@ -1272,8 +1281,7 @@ export const commands = {
 
   confirmMission: (missionId: string) => invoke<void>("confirm_mission", { missionId }),
 
-  deleteMission: (request: DeleteMissionRequest) =>
-    invoke<void>("delete_mission", { request }),
+  deleteMission: (request: DeleteMissionRequest) => invoke<void>("delete_mission", { request }),
 
   // Task CRUD
   updateTask: (request: UpdateTaskRequest) => invoke<void>("update_task", { request }),
@@ -1306,11 +1314,9 @@ export const commands = {
    */
   restartAgent: (agentId: string) => invoke<string | null>("restart_agent", { agentId }),
 
-  getAgentEvents: (agentId: string) =>
-    invoke<AgentEventRecord[]>("get_agent_events", { agentId }),
+  getAgentEvents: (agentId: string) => invoke<AgentEventRecord[]>("get_agent_events", { agentId }),
 
-  getAgentDetail: (agentId: string) =>
-    invoke<AgentDetail>("get_agent_detail", { agentId }),
+  getAgentDetail: (agentId: string) => invoke<AgentDetail>("get_agent_detail", { agentId }),
 
   listAgents: () => invoke<AgentDetail[]>("list_agents"),
 
@@ -1331,8 +1337,7 @@ export const commands = {
     invoke<AgentEventRecord[]>("list_agent_events", { request }),
 
   // Single-Agent Uplift Phase 1.2: TodoListPanel 初次 hydrate；实时刷新走 todo_update 事件
-  listAgentTodos: (agentId: string) =>
-    invoke<AgentTodoRecord[]>("list_agent_todos", { agentId }),
+  listAgentTodos: (agentId: string) => invoke<AgentTodoRecord[]>("list_agent_todos", { agentId }),
 
   // Single-Agent Uplift B1: ask_user_question 答复回传通道
   submitUserQuestionAnswer: (sessionId: string, answers: Record<string, string[]>) =>
@@ -1342,8 +1347,10 @@ export const commands = {
     invoke<MissionCostSummary>("get_mission_cost_summary", { missionId }),
 
   // FM-05: Code Review & Diff
-  getAgentDiff: (agentId: string) =>
-    invoke<AgentDiffResponse>("get_agent_diff", { agentId }),
+  getAgentDiff: (agentId: string) => invoke<AgentDiffResponse>("get_agent_diff", { agentId }),
+
+  getProjectDiff: (projectId: string) =>
+    invoke<ProjectDiffResponse>("get_project_diff", { projectId }),
 
   submitReviewAction: (request: SubmitReviewActionRequest) =>
     invoke<void>("submit_review_action", { request }),
@@ -1352,8 +1359,7 @@ export const commands = {
   injectAgentNote: (request: InjectAgentNoteRequest) =>
     invoke<InjectAgentNoteResponse>("inject_agent_note", { request }),
 
-  listAgentNotes: (agentId: string) =>
-    invoke<AgentNoteRecord[]>("list_agent_notes", { agentId }),
+  listAgentNotes: (agentId: string) => invoke<AgentNoteRecord[]>("list_agent_notes", { agentId }),
 
   injectMissionNote: (request: InjectMissionNoteRequest) =>
     invoke<InjectMissionNoteResponse>("inject_mission_note", { request }),
@@ -1395,14 +1401,12 @@ export const commands = {
   updateContractConfig: (request: UpdateContractConfigRequest) =>
     invoke<void>("update_contract_config", { request }),
 
-  getContract: (missionId: string) =>
-    invoke<ContractInfo>("get_contract", { missionId }),
+  getContract: (missionId: string) => invoke<ContractInfo>("get_contract", { missionId }),
 
   getPreflightSession: (missionId: string) =>
     invoke<PreflightSessionInfo | null>("get_preflight_session", { missionId }),
 
-  signContract: (missionId: string) =>
-    invoke<PlanMissionResponse>("sign_contract", { missionId }),
+  signContract: (missionId: string) => invoke<PlanMissionResponse>("sign_contract", { missionId }),
 
   getDecisionLog: (request: GetDecisionLogRequest) =>
     invoke<DecisionEntry[]>("get_decision_log", { request }),
@@ -1444,14 +1448,12 @@ export const commands = {
   openInEditor: (path: string, editor?: string) =>
     invoke<void>("open_in_editor", { path, editor: editor ?? null }),
 
-  openInTerminal: (path: string) =>
-    invoke<void>("open_in_terminal", { path }),
+  openInTerminal: (path: string) => invoke<void>("open_in_terminal", { path }),
 
-  openInFinder: (path: string) =>
-    invoke<void>("open_in_finder", { path }),
+  openInFinder: (path: string) => invoke<void>("open_in_finder", { path }),
 
   /// 一键打开日志目录。返回值是被打开的目录绝对路径，调用方可用来 toast 提示。
-  /// 出现"agent 卡住"等问题时，让用户把最新的 miragenty.log.* 发回来即可定位。
+  /// 出现"agent 卡住"等问题时，让用户把最新的 agent_swarm.log.* 发回来即可定位。
   openLogDirectory: () => invoke<string>("open_log_directory"),
 
   // FM-15 v2.2 P4-S5: Follow-up Chat
@@ -1473,8 +1475,7 @@ export const commands = {
       missionId: missionId ?? null,
     }),
 
-  getApproval: (requestId: string) =>
-    invoke<ApprovalView | null>("get_approval", { requestId }),
+  getApproval: (requestId: string) => invoke<ApprovalView | null>("get_approval", { requestId }),
 
   resolveApproval: (request: ResolveApprovalRequest) =>
     invoke<ResolveApprovalResponse>("resolve_approval", { request }),
@@ -1505,11 +1506,9 @@ export const commands = {
     invoke<ExportDiagnosticsResponse>("export_diagnostics", { request }),
 
   // FM-13 lite: insights / anomaly detection
-  getCostTrend: (limit?: number) =>
-    invoke<MissionCostPoint[]>("get_cost_trend", { limit }),
+  getCostTrend: (limit?: number) => invoke<MissionCostPoint[]>("get_cost_trend", { limit }),
 
-  getAnomalies: (missionId?: string | null) =>
-    invoke<Anomaly[]>("get_anomalies", { missionId }),
+  getAnomalies: (missionId?: string | null) => invoke<Anomaly[]>("get_anomalies", { missionId }),
 
   // ---------- 返工闭环 + 探查缓存（迁移 044/045）----------
 
@@ -1541,6 +1540,57 @@ export const commands = {
   /** 逃生阀：清空缓存，返回删除条数。 */
   clearExplorationCache: (missionId: string) =>
     invoke<number>("clear_exploration_cache", { missionId }),
+
+  // ---------- CodeAgentCLI Desktop Phase 1: Project / Thread / Mission 边界 ----------
+
+  createProject: (request: CreateProjectRequest) =>
+    invoke<ProjectRow>("create_project", { request }),
+
+  listProjects: () => invoke<ProjectRow[]>("list_projects"),
+
+  getOrCreateProjectForRepo: (request: GetOrCreateProjectRequest) =>
+    invoke<ProjectRow>("get_or_create_project_for_repo", { request }),
+
+  createThread: (request: CreateThreadRequest) =>
+    invoke<ThreadRow>("create_thread", { request }),
+
+  updateThreadSettings: (request: UpdateThreadSettingsRequest) =>
+    invoke<ThreadRow>("update_thread_settings", { request }),
+
+  listThreads: (projectId: string) => invoke<ThreadRow[]>("list_threads", { projectId }),
+
+  getThread: (threadId: string) => invoke<ThreadRow | null>("get_thread", { threadId }),
+
+  renameThread: (request: RenameThreadRequest) =>
+    invoke<boolean>("rename_thread", { request }),
+
+  archiveThread: (threadId: string) => invoke<boolean>("archive_thread", { threadId }),
+
+  sendThreadMessage: (request: SendThreadMessageRequest) =>
+    invoke<ThreadTurnSummary>("send_thread_message", { request }),
+
+  interruptThread: (threadId: string) => invoke<boolean>("interrupt_thread", { threadId }),
+
+  listThreadMessages: (threadId: string) =>
+    invoke<ThreadMessageRow[]>("list_thread_messages", { threadId }),
+
+  resumeThreadSession: (threadId: string) =>
+    invoke<ThreadRow>("resume_thread_session", { threadId }),
+
+  promoteThreadToMission: (request: PromoteThreadToMissionRequest) =>
+    invoke<PromoteThreadToMissionResponse>("promote_thread_to_mission", { request }),
+
+  createMissionFromComposer: (request: CreateMissionFromComposerRequest) =>
+    invoke<CreateMissionFromComposerResponse>("create_mission_from_composer", { request }),
+
+  handoffMissionToThread: (missionId: string, force?: boolean) =>
+    invoke<HandoffMissionResponse>("handoff_mission_to_thread", { missionId, force }),
+
+  getThreadHandoff: (threadId: string) =>
+    invoke<ThreadHandoffRow | null>("get_thread_handoff", { threadId }),
+
+  listThreadHandoffs: (threadId: string) =>
+    invoke<ThreadHandoffRow[]>("list_thread_handoffs", { threadId }),
 };
 
 // ---------- FM-13 lite types ----------
@@ -1585,4 +1635,296 @@ export interface ExportDiagnosticsResponse {
   bytes_written: number;
   output_path: string;
   log_files_included: number;
+}
+
+// ---------- CodeAgentCLI Desktop Phase 1: Project / Thread / Handoff types ----------
+
+export interface ProjectRow {
+  id: string;
+  name: string;
+  repo_path: string;
+  main_branch: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type ThreadKind = "user" | "mission";
+/** `idle` | `running` | `awaiting_approval` | `mission_active` | `error` */
+export type ThreadStatus = "idle" | "running" | "awaiting_approval" | "mission_active" | "error";
+
+export interface ThreadRow {
+  id: string;
+  project_id: string;
+  title: string;
+  kind: ThreadKind | string;
+  mission_id: string | null;
+  acp_session_id: string | null;
+  profile: string | null;
+  model: string | null;
+  permission_policy: string | null;
+  status: ThreadStatus | string;
+  active_mission_id: string | null;
+  last_activity_at: string | null;
+  archived: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export type ThreadMessageKind =
+  | "text"
+  | "reasoning"
+  | "tool_use"
+  | "tool_result"
+  | "checkpoint"
+  | "approval"
+  | "handoff"
+  | "mission_event"
+  | "error";
+
+export interface ThreadMessageRow {
+  id: string;
+  thread_id: string;
+  role: string;
+  kind: ThreadMessageKind | string;
+  content: string;
+  metadata: string;
+  created_at: string;
+}
+
+export interface ThreadHandoffRow {
+  id: string;
+  thread_id: string;
+  mission_id: string;
+  schema_version: number;
+  artifact_json: string;
+  injected_message_id: string | null;
+  created_at: string;
+}
+
+export interface CreateProjectRequest {
+  name: string;
+  repo_path: string;
+  main_branch?: string | null;
+}
+
+export interface GetOrCreateProjectRequest {
+  repo_path: string;
+  name?: string | null;
+  main_branch?: string | null;
+}
+
+export interface CreateThreadRequest {
+  project_id: string;
+  title?: string | null;
+  model?: string | null;
+  profile?: string | null;
+  permission_policy?: string | null;
+}
+
+export interface UpdateThreadSettingsRequest {
+  thread_id: string;
+  /** `null`/missing = 不修改；`""` = 清空（回落全局默认模型）。 */
+  model?: string | null;
+  /** `null`/missing = 不修改；`""` = 清空（回落 coding）；否则 `coding` / `chat`。 */
+  profile?: string | null;
+  /** `null`/missing = 不修改；`""` = 清空（回落 auto_allow）；否则 `auto_allow` / `auto_deny`。 */
+  permission_policy?: string | null;
+}
+
+export interface RenameThreadRequest {
+  thread_id: string;
+  title: string;
+}
+
+export interface SendThreadMessageRequest {
+  thread_id: string;
+  content: string;
+}
+
+export interface PromoteThreadToMissionRequest {
+  thread_id: string;
+  prompt: string;
+  title?: string | null;
+}
+
+export interface PromoteThreadToMissionResponse {
+  mission_id: string;
+  thread_id: string;
+  stage: string;
+  title: string;
+}
+
+export interface CreateMissionFromComposerRequest {
+  project_id: string;
+  prompt: string;
+  title?: string | null;
+  repo_origin?: string | null;
+  repo_path?: string | null;
+  main_branch?: string | null;
+}
+
+export interface CreateMissionFromComposerResponse {
+  mission_id: string;
+  thread_id: string;
+  project_id: string;
+  stage: string;
+  title: string;
+  repo_path: string | null;
+  repo_origin: string | null;
+}
+
+export interface ThreadTurnSummary {
+  thread_id: string;
+  user_message_id: string;
+  assistant_message_id: string | null;
+  /** `completed` | `error` | `cancelled` | `routed_mission_note` */
+  status: string;
+  session_id: string | null;
+  /** `new` | `resume` | `new_fallback` */
+  context_mode: string | null;
+  error: string | null;
+  duration_ms: number;
+  total_cost_usd: number;
+  num_turns: number;
+  routed_mission_id: string | null;
+  note_ids: string[];
+}
+
+export interface HandoffMissionRef {
+  id: string;
+  title: string;
+  status: string;
+  description: string;
+}
+
+export interface HandoffContract {
+  signed: boolean;
+  signed_at: string | null;
+  budget_usd: number | null;
+  quality_threshold: number | null;
+  max_duration_hours: number | null;
+  scope_summary: string[];
+  constraints_summary: string[];
+  exclusions_summary: string[];
+  assumptions_summary: string[];
+}
+
+export interface HandoffDeliverable {
+  id?: string;
+  title: string;
+  summary: string;
+  kind?: string;
+  path?: string;
+  source?: string;
+  primary: boolean;
+}
+
+export interface HandoffHowToUse {
+  title?: string;
+  detail: string;
+}
+
+export interface HandoffChangedFile {
+  path: string;
+  /** `added` | `modified` | `deleted` | `renamed` */
+  change_type: string;
+  additions?: number;
+  deletions?: number;
+}
+
+export interface HandoffCommit {
+  sha: string;
+  message: string;
+}
+
+export interface HandoffChanges {
+  repo_path: string | null;
+  base_branch: string | null;
+  target_branch: string | null;
+  /** `merged` | `partial` | `not_merged` | `conflict` | `not_applicable` */
+  merge_status: string;
+  merged_at: string | null;
+  conflict_files: string[];
+  files: HandoffChangedFile[];
+  commits: HandoffCommit[];
+}
+
+export interface HandoffVerification {
+  name: string;
+  command?: string;
+  /** `passed` | `failed` | `skipped` | `unknown` */
+  status: string;
+  output_excerpt?: string;
+}
+
+export interface HandoffDefect {
+  id: string;
+  /** `blocking` | `major` | `minor` */
+  severity: string;
+  summary: string;
+  task_id?: string;
+  /** `open` | `accepted` | `rejected` | `resolved` */
+  status?: string;
+}
+
+export interface HandoffArtifacts {
+  delivery_id: string | null;
+  report_id: string | null;
+  contract_id: string | null;
+  diff_ref: string | null;
+  task_graph: { mission_id: string };
+}
+
+export interface HandoffCost {
+  total_cost_usd: number;
+  total_tokens: number;
+  duration_seconds: number;
+  agents_count: number;
+  tasks_total: number;
+  tasks_completed: number;
+  tasks_failed: number;
+  rework_waves_used: number;
+  rework_waves_max: number;
+}
+
+export interface HandoffInjection {
+  /** `auto` | `resume` | `new_session` */
+  mode: string;
+  message_id: string | null;
+  char_count: number | null;
+  injected_at: string | null;
+}
+
+export type HandoffOutcome = "success" | "partial" | "failed" | "cancelled";
+
+export interface HandoffArtifact {
+  schema_version: number;
+  artifact_id: string;
+  created_at: string;
+  mission: HandoffMissionRef;
+  origin_thread_id: string;
+  parent_mission_id: string | null;
+  summary: string;
+  outcome: HandoffOutcome | string;
+  error_summary: string | null;
+  contract: HandoffContract | null;
+  deliverables: HandoffDeliverable[];
+  how_to_use: HandoffHowToUse[];
+  changes: HandoffChanges;
+  verification: HandoffVerification[];
+  known_limitations: string[];
+  open_defects: HandoffDefect[];
+  artifacts: HandoffArtifacts;
+  cost: HandoffCost;
+  context_digest: string;
+  suggested_next_actions: string[];
+  injection: HandoffInjection;
+}
+
+export interface HandoffMissionResponse {
+  mission_id: string;
+  thread_id: string;
+  handoff_id: string;
+  message: ThreadMessageRow;
+  artifact: HandoffArtifact;
 }
